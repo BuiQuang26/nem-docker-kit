@@ -963,6 +963,26 @@ select {
   width: 28px;
   height: 28px;
 }
+.secret-meta {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+.link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--link);
+  font-size: 12px;
+  cursor: pointer;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.check:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .field-error {
   color: var(--danger-text);
   font-size: 12px;

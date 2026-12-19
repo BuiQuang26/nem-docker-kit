@@ -1,13 +1,21 @@
 //! The Add / Edit server form: input payload, validation, id generation.
 
 use nem_core::{AuthMethod, ServerId, ServerProfile, TransportPreference};
-use serde::Deserialize;
+use nem_secrets::SecretString;
+use serde::{Deserialize, Deserializer};
 
 use crate::error::CommandError;
 
+fn deserialize_opt_secret<'de, D>(deserializer: D) -> Result<Option<SecretString>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.map(SecretString::new))
+}
+
 /// What the form sends. Secrets travel only in `secret`, never in the
 /// profile, and are written to the keychain (or kept for this session).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInput {
     /// Set when editing an existing server.
@@ -24,11 +32,39 @@ pub struct ServerInput {
     pub production: bool,
     pub allow_sudo: bool,
     /// Password or key passphrase just typed. `None`: keep / use the saved one.
-    pub secret: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_secret")]
+    pub secret: Option<SecretString>,
     /// Store `secret` in the OS keychain (otherwise only for this session).
     pub save_secret: bool,
+    /// Explicitly remove any stored secret (e.g. switching to an unencrypted key file).
+    #[serde(default)]
+    pub clear_secret: bool,
     /// Fingerprint the user confirmed with "Trust host key".
     pub trusted_host_key: Option<String>,
+}
+
+impl std::fmt::Debug for ServerInput {
+    // Never print plaintext secrets in logs or panic messages.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerInput")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("group", &self.group)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("auth", &self.auth)
+            .field("proxy_jump", &self.proxy_jump)
+            .field("transport", &self.transport)
+            .field("docker_socket", &self.docker_socket)
+            .field("production", &self.production)
+            .field("allow_sudo", &self.allow_sudo)
+            .field("secret", &self.secret.as_ref().map(|_| "***"))
+            .field("save_secret", &self.save_secret)
+            .field("clear_secret", &self.clear_secret)
+            .field("trusted_host_key", &self.trusted_host_key)
+            .finish()
+    }
 }
 
 fn trimmed(s: &str) -> String {
@@ -166,8 +202,18 @@ mod tests {
             allow_sudo: false,
             secret: None,
             save_secret: false,
+            clear_secret: false,
             trusted_host_key: None,
         }
+    }
+
+    #[test]
+    fn debug_redacts_secret() {
+        let mut i = input();
+        i.secret = Some(SecretString::new("super-secret-password".into()));
+        let rendered = format!("{i:?}");
+        assert!(!rendered.contains("super-secret-password"));
+        assert!(rendered.contains("***"));
     }
 
     #[test]

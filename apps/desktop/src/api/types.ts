@@ -82,6 +82,8 @@ export interface ServerInput {
   /** Password or passphrase just typed; null keeps the saved one. */
   secret: string | null;
   saveSecret: boolean;
+  /** Explicitly remove any stored secret (e.g. switching to an unencrypted key). */
+  clearSecret?: boolean;
   trustedHostKey: string | null;
 }
 
@@ -121,6 +123,10 @@ export interface SshConfigHost {
 export interface SecretStatus {
   password: boolean;
   passphrase: boolean;
+  /** True when the active secret is persisted in the OS keychain (vs session RAM). */
+  savedInKeychain: boolean;
+  /** True when a real persistent OS keychain backend is available on this platform. */
+  keychainAvailable: boolean;
 }
 
 export type ContainerState =

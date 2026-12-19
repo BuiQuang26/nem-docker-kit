@@ -15,7 +15,7 @@ use nem_core::{
 use nem_docker::mock::MockDocker;
 use nem_docker::{ComposeApi, DockerApi, DockerError};
 use nem_remote::{HostKeyPolicy, ProbeReport, RemoteHost};
-use nem_secrets::{KeychainStore, MemorySecretStore, SecretKey, SecretStore};
+use nem_secrets::{KeychainStore, MemorySecretStore, SecretKey, SecretStore, SecretString};
 use nem_ssh::{HostKeyCheck, SshAuth};
 use nem_storage::{KnownHostStore, ProfileStore, SqliteStore};
 use serde::Serialize;
@@ -339,6 +339,10 @@ impl<T: ProfileStore + KnownHostStore> Store for T {}
 pub struct SecretStatus {
     pub password: bool,
     pub passphrase: bool,
+    /// True when the active secret is persisted in the OS keychain (vs session RAM only).
+    pub saved_in_keychain: bool,
+    /// True when a real persistent OS keychain backend is available on this platform.
+    pub keychain_available: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -361,9 +365,9 @@ impl Options {
 
 pub struct AppState {
     store: Box<dyn Store>,
-    secrets: Box<dyn SecretStore>,
-    /// Secrets the user chose not to save: kept in memory until the app quits.
-    session_secrets: RwLock<HashMap<SecretKey, String>>,
+    secrets: Arc<dyn SecretStore>,
+    /// Secrets the user chose not to save: kept in memory (zeroized on drop) until the app quits.
+    session_secrets: RwLock<HashMap<SecretKey, SecretString>>,
     /// Servers that are not in the store (dev test host, demo): read-only.
     builtin: Vec<ServerProfile>,
     builtin_known_hosts: RwLock<HashMap<ServerId, String>>,
@@ -379,17 +383,17 @@ impl AppState {
     /// The app's real state: SQLite in `data_dir`, secrets in the OS keychain.
     pub fn open(data_dir: &Path, options: Options) -> Result<Self, CommandError> {
         let store = SqliteStore::open(&data_dir.join("nem-docker-kit.db"))?;
-        let secrets: Box<dyn SecretStore> = match KeychainStore::new() {
-            Some(k) => Box::new(k),
+        let secrets: Arc<dyn SecretStore> = match KeychainStore::new() {
+            Some(k) => Arc::new(k),
             None => {
                 tracing::warn!("no OS keychain on this platform: secrets kept in memory only");
-                Box::new(MemorySecretStore::default())
+                Arc::new(MemorySecretStore::default())
             }
         };
         Ok(Self::new(Box::new(store), secrets, options))
     }
 
-    pub fn new(store: Box<dyn Store>, secrets: Box<dyn SecretStore>, options: Options) -> Self {
+    pub fn new(store: Box<dyn Store>, secrets: Arc<dyn SecretStore>, options: Options) -> Self {
         let mut builtin = Vec::new();
         if options.dev_test_server {
             builtin.extend(dev_test_server_profile());
@@ -432,12 +436,12 @@ impl AppState {
         }
     }
 
-    /// In-memory stores.
+    /// In-memory stores (simulates a persistent OS keychain by default).
     #[cfg(test)]
     pub fn for_tests(options: Options) -> Self {
         Self::new(
             Box::new(nem_storage::MemoryProfileStore::default()),
-            Box::new(MemorySecretStore::default()),
+            Arc::new(MemorySecretStore::persistent_for_tests()),
             options,
         )
     }
@@ -492,42 +496,84 @@ impl AppState {
 
     // ----- secrets -----
 
-    async fn secret(&self, key: &SecretKey) -> Result<Option<String>, CommandError> {
+    async fn keychain_get(&self, key: SecretKey) -> Result<Option<SecretString>, CommandError> {
+        let store = self.secrets.clone();
+        let res = tokio::task::spawn_blocking(move || store.get(&key))
+            .await
+            .map_err(|e| CommandError::new("keychain", e.to_string()))?;
+        Ok(res?)
+    }
+
+    async fn keychain_set(&self, key: SecretKey, value: SecretString) -> Result<(), CommandError> {
+        let store = self.secrets.clone();
+        let res = tokio::task::spawn_blocking(move || store.set(&key, value.as_str()))
+            .await
+            .map_err(|e| CommandError::new("keychain", e.to_string()))?;
+        Ok(res?)
+    }
+
+    async fn keychain_delete(&self, key: SecretKey) -> Result<(), CommandError> {
+        let store = self.secrets.clone();
+        let res = tokio::task::spawn_blocking(move || store.delete(&key))
+            .await
+            .map_err(|e| CommandError::new("keychain", e.to_string()))?;
+        Ok(res?)
+    }
+
+    async fn secret(&self, key: &SecretKey) -> Result<Option<SecretString>, CommandError> {
         if let Some(v) = self.session_secrets.read().await.get(key) {
             return Ok(Some(v.clone()));
         }
-        Ok(self.secrets.get(key)?)
+        self.keychain_get(key.clone()).await
     }
 
-    pub async fn secret_status(&self, id: &ServerId) -> Result<SecretStatus, CommandError> {
+    pub async fn secret_status(&self, id: Option<&ServerId>) -> Result<SecretStatus, CommandError> {
+        let keychain_available = self.secrets.is_persistent();
+        let Some(id) = id else {
+            return Ok(SecretStatus {
+                keychain_available,
+                ..SecretStatus::default()
+            });
+        };
         let profile = self.profile(id)?;
-        Ok(match profile.auth {
-            AuthMethod::Password => SecretStatus {
-                password: self
-                    .secret(&SecretKey::SshPassword(id.clone()))
-                    .await?
-                    .is_some(),
-                passphrase: false,
-            },
-            AuthMethod::KeyFile { .. } => SecretStatus {
-                password: false,
-                passphrase: self
-                    .secret(&SecretKey::KeyPassphrase(id.clone()))
-                    .await?
-                    .is_some(),
-            },
-            AuthMethod::Agent { .. } => SecretStatus::default(),
+        let active_key = match profile.auth {
+            AuthMethod::Password => Some(SecretKey::SshPassword(id.clone())),
+            AuthMethod::KeyFile { .. } => Some(SecretKey::KeyPassphrase(id.clone())),
+            AuthMethod::Agent { .. } => None,
+        };
+        let Some(key) = active_key else {
+            return Ok(SecretStatus {
+                keychain_available,
+                ..SecretStatus::default()
+            });
+        };
+
+        let in_session = self.session_secrets.read().await.contains_key(&key);
+        let in_keychain = if in_session {
+            false
+        } else {
+            self.keychain_get(key.clone()).await?.is_some()
+        };
+        let has_secret = in_session || in_keychain;
+
+        Ok(SecretStatus {
+            password: matches!(profile.auth, AuthMethod::Password) && has_secret,
+            passphrase: matches!(profile.auth, AuthMethod::KeyFile { .. }) && has_secret,
+            saved_in_keychain: in_keychain && keychain_available,
+            keychain_available,
         })
     }
 
-    /// Credentials for `profile`: what was just typed, else the saved secret.
+    /// Credentials for `profile`: what was just typed, else the saved secret
+    /// (when `allow_stored` is true and the profile has a saved id).
     async fn auth_for(
         &self,
         profile: &ServerProfile,
-        typed: Option<String>,
+        typed: Option<SecretString>,
+        allow_stored: bool,
     ) -> Result<SshAuth, CommandError> {
         // A new server (empty id) has nothing saved yet.
-        let has_id = !profile.id.as_str().is_empty();
+        let use_stored = allow_stored && !profile.id.as_str().is_empty();
         Ok(match &profile.auth {
             AuthMethod::Agent { fingerprint } => SshAuth::Agent {
                 fingerprint: fingerprint.clone(),
@@ -535,7 +581,7 @@ impl AppState {
             AuthMethod::KeyFile { path } => {
                 let passphrase = match typed {
                     Some(t) => Some(t),
-                    None if has_id => {
+                    None if use_stored => {
                         self.secret(&SecretKey::KeyPassphrase(profile.id.clone()))
                             .await?
                     }
@@ -549,7 +595,7 @@ impl AppState {
             AuthMethod::Password => {
                 let password = match typed {
                     Some(t) => Some(t),
-                    None if has_id => {
+                    None if use_stored => {
                         self.secret(&SecretKey::SshPassword(profile.id.clone()))
                             .await?
                     }
@@ -568,10 +614,14 @@ impl AppState {
     pub async fn probe(&self, input: &ServerInput) -> Result<ProbeReport, CommandError> {
         let profile = input.to_profile()?;
         let secret = typed_secret(input);
-        if matches!(profile.auth, AuthMethod::Password) && secret.is_none() && input.id.is_none() {
+        if matches!(profile.auth, AuthMethod::Password)
+            && secret.is_none()
+            && (input.id.is_none() || input.clear_secret)
+        {
             return Err(CommandError::invalid("secret", "password is required"));
         }
-        let auth = self.auth_for(&profile, secret).await?;
+        let allow_stored = input.id.is_some() && !input.clear_secret;
+        let auth = self.auth_for(&profile, secret, allow_stored).await?;
 
         let trusted = match &input.trusted_host_key {
             Some(fp) => Some(fp.clone()),
@@ -599,25 +649,54 @@ impl AppState {
             Some(id) => Some(self.store.get(id)?),
             None => None,
         };
-        if old.is_none() {
+        let is_existing = old.is_some();
+        if !is_existing {
             let taken = self.profiles()?;
             profile.id = new_id(&profile.name, |c| taken.iter().any(|p| p.id.as_str() == c));
         }
         let id = profile.id.clone();
 
-        if matches!(profile.auth, AuthMethod::Password)
-            && secret.is_none()
-            && self
-                .secret(&SecretKey::SshPassword(id.clone()))
-                .await?
-                .is_none()
-        {
-            return Err(CommandError::invalid("secret", "password is required"));
+        if matches!(profile.auth, AuthMethod::Password) && secret.is_none() {
+            if !is_existing
+                || input.clear_secret
+                || self
+                    .secret(&SecretKey::SshPassword(id.clone()))
+                    .await?
+                    .is_none()
+            {
+                return Err(CommandError::invalid("secret", "password is required"));
+            }
         }
 
-        match &old {
-            Some(_) => self.store.update(profile.clone())?,
-            None => self.store.insert(profile.clone())?,
+        let secret_changed = secret.is_some() || input.clear_secret;
+
+        // Write secrets BEFORE updating SQLite so a locked/denied OS keychain
+        // never leaves a half-saved server profile behind.
+        self.save_secrets(
+            &profile,
+            secret,
+            input.save_secret,
+            input.clear_secret,
+            is_existing,
+        )
+        .await?;
+
+        let store_res = match &old {
+            Some(_) => self.store.update(profile.clone()),
+            None => self.store.insert(profile.clone()),
+        };
+        if let Err(err) = store_res {
+            // Roll back any newly created secret when inserting a new profile fails.
+            if !is_existing {
+                for key in [
+                    SecretKey::SshPassword(id.clone()),
+                    SecretKey::KeyPassphrase(id.clone()),
+                ] {
+                    let _ = self.keychain_delete(key.clone()).await;
+                    self.session_secrets.write().await.remove(&key);
+                }
+            }
+            return Err(err.into());
         }
 
         // Host key: the confirmed one, else drop a stale one when the
@@ -634,11 +713,8 @@ impl AppState {
             }
         }
 
-        self.save_secrets(&profile, secret, input.save_secret)
-            .await?;
-
-        // A changed connection setting only applies on the next connect.
-        if old.is_some_and(|o| connection_changed(&o, &profile)) {
+        // A changed connection setting or credential applies on the next connect.
+        if old.is_some_and(|o| connection_changed(&o, &profile) || secret_changed) {
             self.disconnect(&id).await;
         }
         tracing::info!(server = %id, "server saved");
@@ -648,9 +724,12 @@ impl AppState {
     async fn save_secrets(
         &self,
         profile: &ServerProfile,
-        secret: Option<String>,
-        save: bool,
+        secret: Option<SecretString>,
+        save_requested: bool,
+        clear_secret: bool,
+        is_existing: bool,
     ) -> Result<(), CommandError> {
+        let save = save_requested && self.secrets.is_persistent();
         let id = &profile.id;
         let password = SecretKey::SshPassword(id.clone());
         let passphrase = SecretKey::KeyPassphrase(id.clone());
@@ -660,32 +739,44 @@ impl AppState {
             AuthMethod::Agent { .. } => (None, vec![password, passphrase]),
         };
         // Secrets of another auth method are no longer needed.
-        for key in &stale {
-            self.secrets.delete(key)?;
-            self.session_secrets.write().await.remove(key);
+        for key in stale {
+            self.keychain_delete(key.clone()).await?;
+            self.session_secrets.write().await.remove(&key);
         }
 
         let Some(key) = keep else { return Ok(()) };
-        let mut session = self.session_secrets.write().await;
+
+        // Explicit clear (e.g. switching to an unencrypted private key) or a
+        // brand-new server with no secret typed (never inherit orphaned entries).
+        if secret.is_none() && (clear_secret || !is_existing) {
+            self.keychain_delete(key.clone()).await?;
+            self.session_secrets.write().await.remove(&key);
+            return Ok(());
+        }
+
         match (secret, save) {
             (Some(value), true) => {
-                self.secrets.set(&key, &value)?;
-                session.remove(&key);
+                self.keychain_set(key.clone(), value).await?;
+                self.session_secrets.write().await.remove(&key);
             }
             (Some(value), false) => {
-                self.secrets.delete(&key)?;
-                session.insert(key, value);
+                self.keychain_delete(key.clone()).await?;
+                self.session_secrets.write().await.insert(key, value);
             }
             // Nothing typed, saving off: move the saved one to the session.
             (None, false) => {
-                if let Some(value) = self.secrets.get(&key)? {
-                    self.secrets.delete(&key)?;
-                    session.insert(key, value);
+                if let Some(value) = self.keychain_get(key.clone()).await? {
+                    self.keychain_delete(key.clone()).await?;
+                    self.session_secrets.write().await.insert(key, value);
                 }
             }
+            // Nothing typed, saving on: promote session secret to keychain
+            // only removing from RAM once keychain write succeeds.
             (None, true) => {
-                if let Some(value) = session.remove(&key) {
-                    self.secrets.set(&key, &value)?;
+                let existing = self.session_secrets.read().await.get(&key).cloned();
+                if let Some(value) = existing {
+                    self.keychain_set(key.clone(), value).await?;
+                    self.session_secrets.write().await.remove(&key);
                 }
             }
         }
@@ -698,14 +789,16 @@ impl AppState {
         }
         self.store.get(id)?;
         self.disconnect(id).await;
-        self.store.remove(id)?;
+        // Delete keychain entries BEFORE removing from SQLite so a locked
+        // keychain cannot leave orphaned secrets behind.
         for key in [
             SecretKey::SshPassword(id.clone()),
             SecretKey::KeyPassphrase(id.clone()),
         ] {
-            self.secrets.delete(&key)?;
+            self.keychain_delete(key.clone()).await?;
             self.session_secrets.write().await.remove(&key);
         }
+        self.store.remove(id)?;
         self.connections.write().await.remove(id);
         self.container_counts.write().await.remove(id);
         tracing::info!(server = %id, "server deleted");
@@ -808,7 +901,7 @@ impl AppState {
             ));
         }
 
-        let auth = self.auth_for(profile, None).await?;
+        let auth = self.auth_for(profile, None, true).await?;
         let policy = match self.known_host(&profile.id).await? {
             Some(fp) => HostKeyPolicy::Expect(fp),
             // Saved servers must have a confirmed key; the dev host is
@@ -862,7 +955,7 @@ impl AppState {
 }
 
 /// The typed secret, if any. An empty field means "not typed".
-fn typed_secret(input: &ServerInput) -> Option<String> {
+fn typed_secret(input: &ServerInput) -> Option<SecretString> {
     input.secret.clone().filter(|s| !s.is_empty())
 }
 

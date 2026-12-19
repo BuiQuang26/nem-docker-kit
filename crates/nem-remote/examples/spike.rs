@@ -43,10 +43,7 @@ fn parse_args() -> Result<Args, String> {
             "--port" => a.port = val()?.parse().map_err(|e| format!("--port: {e}"))?,
             "--user" => a.user = val()?,
             "--key" => {
-                a.auth = SshAuth::KeyFile {
-                    path: val()?.into(),
-                    passphrase: std::env::var("NEM_KEY_PASSPHRASE").ok(),
-                }
+                a.auth = SshAuth::key_file(val()?, std::env::var("NEM_KEY_PASSPHRASE").ok());
             }
             "--agent" => a.auth = SshAuth::Agent { fingerprint: None },
             "--transport" => {
@@ -62,8 +59,9 @@ fn parse_args() -> Result<Args, String> {
             "--trusted" => a.trusted = Some(val()?),
             "--password-env" => {
                 let var = val()?;
-                a.auth =
-                    SshAuth::Password(std::env::var(&var).map_err(|_| format!("${var} not set"))?);
+                a.auth = SshAuth::password(
+                    std::env::var(&var).map_err(|_| format!("${var} not set"))?,
+                );
             }
             other => return Err(format!("unknown flag {other}")),
         }

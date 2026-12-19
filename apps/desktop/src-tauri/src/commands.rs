@@ -491,9 +491,9 @@ pub async fn trust_host_key(
 #[tauri::command]
 pub async fn server_secret_status(
     state: State<'_, AppState>,
-    server_id: ServerId,
+    server_id: Option<ServerId>,
 ) -> Result<SecretStatus, CommandError> {
-    state.secret_status(&server_id).await
+    state.secret_status(server_id.as_ref()).await
 }
 
 #[tauri::command]
@@ -969,8 +969,9 @@ mod tests {
             docker_socket: String::new(),
             production: false,
             allow_sudo: false,
-            secret: Some("pw".into()),
+            secret: Some(nem_secrets::SecretString::new("pw".into())),
             save_secret: true,
+            clear_secret: false,
             trusted_host_key: Some("SHA256:abc".into()),
         }
     }
@@ -1377,7 +1378,14 @@ mod tests {
         let b = state.save(&input("Web 01")).await.unwrap();
         assert_eq!(a.id.as_str(), "web-01");
         assert_eq!(b.id.as_str(), "web-01-2");
-        assert!(state.secret_status(&a.id).await.unwrap().password);
+        assert!(state.secret_status(Some(&a.id)).await.unwrap().password);
+        assert!(
+            state
+                .secret_status(Some(&a.id))
+                .await
+                .unwrap()
+                .saved_in_keychain
+        );
 
         let listed = list_servers_impl(&state).await.unwrap();
         assert_eq!(listed.len(), 2);
@@ -1412,7 +1420,134 @@ mod tests {
         let mut session_only = input("db");
         session_only.save_secret = false;
         let p = state.save(&session_only).await.unwrap();
-        assert!(state.secret_status(&p.id).await.unwrap().password);
+        let st = state.secret_status(Some(&p.id)).await.unwrap();
+        assert!(st.password);
+        assert!(
+            !st.saved_in_keychain,
+            "session-only secret must report saved_in_keychain = false"
+        );
+        assert!(st.keychain_available);
+
+        // Editing without save_secret keeps the password session-only.
+        let mut edit = input("db renamed");
+        edit.id = Some(p.id.clone());
+        edit.secret = None;
+        edit.save_secret = false;
+        state.save(&edit).await.unwrap();
+        let st2 = state.secret_status(Some(&p.id)).await.unwrap();
+        assert!(st2.password);
+        assert!(!st2.saved_in_keychain);
+
+        // KeyFile passphrase can be explicitly cleared with clear_secret.
+        let mut kf = input("keybox");
+        kf.auth = AuthMethod::KeyFile {
+            path: "~/.ssh/id_ed25519".into(),
+        };
+        kf.secret = Some(nem_secrets::SecretString::new("pass123".into()));
+        kf.save_secret = true;
+        let kp = state.save(&kf).await.unwrap();
+        assert!(state.secret_status(Some(&kp.id)).await.unwrap().passphrase);
+
+        let mut clear = kf.clone();
+        clear.id = Some(kp.id.clone());
+        clear.secret = None;
+        clear.clear_secret = true;
+        state.save(&clear).await.unwrap();
+        let kst = state.secret_status(Some(&kp.id)).await.unwrap();
+        assert!(!kst.passphrase);
+        assert!(!kst.saved_in_keychain);
+    }
+
+    #[tokio::test]
+    async fn new_server_never_inherits_orphaned_keychain_secret() {
+        use std::sync::Arc;
+        use nem_secrets::{MemorySecretStore, SecretKey, SecretStore};
+
+        let secrets = Arc::new(MemorySecretStore::persistent_for_tests());
+        // Pre-populate an orphaned keychain entry for slug "web-01".
+        secrets
+            .set(&SecretKey::SshPassword(ServerId::new("web-01")), "old-pw")
+            .unwrap();
+        let state = AppState::new(
+            Box::new(nem_storage::MemoryProfileStore::default()),
+            secrets,
+            Options::default(),
+        );
+
+        let mut fresh = input("Web 01");
+        fresh.secret = None;
+        let err = state.save(&fresh).await.unwrap_err();
+        assert_eq!(
+            (err.code, err.field),
+            ("invalid", Some("secret")),
+            "new server must not silently reuse an orphaned keychain password"
+        );
+    }
+
+    #[tokio::test]
+    async fn failing_keychain_leaves_sqlite_untouched_on_save_and_delete() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use nem_secrets::{SecretError, SecretKey, SecretStore, SecretString};
+
+        struct ToggleFailStore {
+            fail: AtomicBool,
+            inner: nem_secrets::MemorySecretStore,
+        }
+        impl SecretStore for ToggleFailStore {
+            fn get(&self, key: &SecretKey) -> Result<Option<SecretString>, SecretError> {
+                if self.fail.load(Ordering::SeqCst) {
+                    return Err(SecretError::Unavailable("locked".into()));
+                }
+                self.inner.get(key)
+            }
+            fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError> {
+                if self.fail.load(Ordering::SeqCst) {
+                    return Err(SecretError::Unavailable("denied".into()));
+                }
+                self.inner.set(key, value)
+            }
+            fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
+                if self.fail.load(Ordering::SeqCst) {
+                    return Err(SecretError::Unavailable("locked".into()));
+                }
+                self.inner.delete(key)
+            }
+            fn is_persistent(&self) -> bool {
+                true
+            }
+        }
+
+        let store = Arc::new(ToggleFailStore {
+            fail: AtomicBool::new(true),
+            inner: nem_secrets::MemorySecretStore::persistent_for_tests(),
+        });
+        let state = AppState::new(
+            Box::new(nem_storage::MemoryProfileStore::default()),
+            store.clone(),
+            Options::default(),
+        );
+
+        // Save fails when keychain rejects -> profile must NOT exist in SQLite.
+        let err = state.save(&input("locked-host")).await.unwrap_err();
+        assert_eq!(err.code, "keychain");
+        assert!(state.profiles().unwrap().is_empty());
+
+        // Unlock keychain, save succeeds.
+        store.fail.store(false, Ordering::SeqCst);
+        let saved = state.save(&input("locked-host")).await.unwrap();
+        assert_eq!(state.profiles().unwrap().len(), 1);
+
+        // Lock keychain again, delete fails -> profile stays in SQLite (no orphan).
+        store.fail.store(true, Ordering::SeqCst);
+        let err = state.delete(&saved.id).await.unwrap_err();
+        assert_eq!(err.code, "keychain");
+        assert!(state.profile(&saved.id).is_ok());
+
+        // Unlock keychain -> delete succeeds cleanly.
+        store.fail.store(false, Ordering::SeqCst);
+        state.delete(&saved.id).await.unwrap();
+        assert!(state.profiles().unwrap().is_empty());
     }
 
     #[tokio::test]

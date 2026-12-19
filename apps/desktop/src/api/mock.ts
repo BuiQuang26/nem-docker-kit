@@ -82,7 +82,7 @@ const profiles: ServerProfile[] = [
 
 const builtinIds = new Set(profiles.map((p) => p.id));
 const knownHosts: Record<string, string> = {};
-const savedSecrets = new Set<string>();
+const savedSecrets = new Map<string, "keychain" | "session">();
 const MOCK_HOST_KEY = "SHA256:7fQeLr2mN0pZcX4vB8yT1uW6sA9dK3hJ5gF0eRqKd0w";
 
 const connections: Record<string, ConnectionState> = {
@@ -1694,19 +1694,26 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       const existing = input.id ? profiles.findIndex((x) => x.id === input.id) : -1;
       if (input.id && existing < 0) throw fail("serverNotFound", `server ${input.id} not found`);
       const saved = toProfile(input, input.id ?? slug(input.name));
-      if (saved.auth.kind === "password" && !input.secret && !savedSecrets.has(saved.id))
+      const hasExistingSecret = existing >= 0 && savedSecrets.has(saved.id);
+      if (saved.auth.kind === "password" && !input.secret && (!hasExistingSecret || input.clearSecret))
         throw fail("invalid", "password is required", { field: "secret" });
       if (existing >= 0) profiles[existing] = saved;
       else profiles.push(saved);
       if (input.trustedHostKey) knownHosts[saved.id] = input.trustedHostKey;
-      if (saved.auth.kind === "agent") savedSecrets.delete(saved.id);
-      else if (input.secret) savedSecrets.add(saved.id);
+      if (saved.auth.kind === "agent" || (input.clearSecret && !input.secret)) {
+        savedSecrets.delete(saved.id);
+      } else if (input.secret) {
+        savedSecrets.set(saved.id, input.saveSecret ? "keychain" : "session");
+      } else if (existing >= 0 && savedSecrets.has(saved.id)) {
+        savedSecrets.set(saved.id, input.saveSecret ? "keychain" : "session");
+      }
       return saved as T;
     }
     case "delete_server":
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (builtinIds.has(p.id)) throw fail("readOnly", `${p.id} is built in`);
       profiles.splice(profiles.indexOf(p), 1);
+      savedSecrets.delete(p.id);
       delete connections[p.id];
       delete knownHosts[p.id];
       return undefined as T;
@@ -1714,12 +1721,25 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       knownHosts[p.id] = args!.fingerprint as string;
       return undefined as T;
-    case "server_secret_status":
+    case "server_secret_status": {
+      if (!id) {
+        return {
+          password: false,
+          passphrase: false,
+          savedInKeychain: false,
+          keychainAvailable: true,
+        } as T;
+      }
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      const where = savedSecrets.get(p.id);
+      const has = where != null;
       return {
-        password: p.auth.kind === "password" && savedSecrets.has(p.id),
-        passphrase: p.auth.kind === "keyFile" && savedSecrets.has(p.id),
+        password: p.auth.kind === "password" && has,
+        passphrase: p.auth.kind === "keyFile" && has,
+        savedInKeychain: where === "keychain",
+        keychainAvailable: true,
       } as T;
+    }
     case "list_agent_keys":
       return agentKeys as T;
     case "import_ssh_config":

@@ -36,12 +36,19 @@ impl SqliteStore {
     /// Open (or create) the database file and bring the schema up to date.
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         if let Some(dir) = path.parent() {
+            let existed = dir.exists();
             std::fs::create_dir_all(dir).map_err(|e| unavailable(&e))?;
+            if !existed {
+                restrict_dir_permissions(dir);
+            }
         }
         let conn = Connection::open(path).map_err(|e| unavailable(&e))?;
+        restrict_file_permissions(path);
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| unavailable(&e))?;
-        Self::init(conn)
+        let store = Self::init(conn)?;
+        restrict_sqlite_sidecars(path);
+        Ok(store)
     }
 
     /// In-memory database, for tests.
@@ -89,6 +96,46 @@ fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
 
 fn unavailable(e: &dyn std::fmt::Display) -> StorageError {
     StorageError::Unavailable(e.to_string())
+}
+
+/// Limit the database file (and its WAL/SHM sidecars) to owner-only read/write
+/// on Unix so other local users cannot inspect server inventory or tamper with
+/// trusted `known_hosts` fingerprints.
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        tracing::warn!(path = %path.display(), error = %e, "could not set 0600 on storage file");
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) {}
+
+#[cfg(unix)]
+fn restrict_dir_permissions(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
+        tracing::warn!(path = %dir.display(), error = %e, "could not set 0700 on storage dir");
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_dir_permissions(_dir: &Path) {}
+
+fn restrict_sqlite_sidecars(path: &Path) {
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let wal_path = Path::new(&wal);
+    if wal_path.exists() {
+        restrict_file_permissions(wal_path);
+    }
+    let mut shm = path.as_os_str().to_os_string();
+    shm.push("-shm");
+    let shm_path = Path::new(&shm);
+    if shm_path.exists() {
+        restrict_file_permissions(shm_path);
+    }
 }
 
 fn to_json(p: &ServerProfile) -> Result<String, StorageError> {

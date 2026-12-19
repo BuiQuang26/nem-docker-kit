@@ -19,7 +19,7 @@ pub(crate) async fn authenticate<H: Handler>(
     match auth {
         SshAuth::Password(password) => {
             let res = handle
-                .authenticate_password(user, password)
+                .authenticate_password(user, password.as_str())
                 .await
                 .map_err(|e| failed(e.to_string()))?;
             if res.success() {
@@ -30,7 +30,10 @@ pub(crate) async fn authenticate<H: Handler>(
         }
         SshAuth::KeyFile { path, passphrase } => {
             let path = expand_home(path);
-            let key = load_secret_key(&path, passphrase.as_deref())
+            if let Some(warning) = key_permission_warning(&path) {
+                tracing::warn!(path = %path.display(), "{warning}");
+            }
+            let key = load_secret_key(&path, passphrase.as_deref().map(String::as_str))
                 .map_err(|e| failed(format!("cannot load {}: {e}", path.display())))?;
             let hash_alg = handle
                 .best_supported_rsa_hash()
@@ -50,6 +53,33 @@ pub(crate) async fn authenticate<H: Handler>(
         SshAuth::Agent { fingerprint } => agent::authenticate(handle, user, fingerprint.as_deref())
             .await
             .map_err(failed),
+    }
+}
+
+/// Returns a human-readable warning when an SSH private key file has
+/// group- or world-accessible permissions on Unix (e.g. `0644` instead of `0600`).
+pub fn key_permission_warning(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let expanded = expand_home(path);
+        let meta = std::fs::metadata(&expanded).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Some(format!(
+                "key permissions {:04o} are too open; run chmod 600",
+                mode
+            ));
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
     }
 }
 
@@ -208,5 +238,22 @@ mod tests {
             );
         }
         assert_eq!(expand_home(Path::new("/a/~b")), PathBuf::from("/a/~b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detects_overly_open_key_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("nem-ssh-perm-test-{}", std::process::id()));
+        std::fs::write(&path, "dummy").unwrap();
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let warn = key_permission_warning(&path).expect("0644 should warn");
+        assert!(warn.contains("0644"));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(key_permission_warning(&path), None);
+
+        let _ = std::fs::remove_file(&path);
     }
 }

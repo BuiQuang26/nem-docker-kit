@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use nem_core::ServerProfile;
 use serde::{Deserialize, Serialize};
+pub use zeroize::Zeroizing;
 
-pub use auth::{AgentKey, list_agent_keys};
+pub use auth::{AgentKey, key_permission_warning, list_agent_keys};
 pub use session::{ExecOutput, SshSession, SshStream};
 pub use ssh_config::{SshConfigHost, parse_ssh_config, read_user_ssh_config};
 
@@ -51,9 +52,22 @@ pub enum SshAuth {
     },
     KeyFile {
         path: PathBuf,
-        passphrase: Option<String>,
+        passphrase: Option<Zeroizing<String>>,
     },
-    Password(String),
+    Password(Zeroizing<String>),
+}
+
+impl SshAuth {
+    pub fn password(secret: impl Into<String>) -> Self {
+        Self::Password(Zeroizing::new(secret.into()))
+    }
+
+    pub fn key_file(path: impl Into<PathBuf>, passphrase: Option<String>) -> Self {
+        Self::KeyFile {
+            path: path.into(),
+            passphrase: passphrase.map(Zeroizing::new),
+        }
+    }
 }
 
 impl std::fmt::Debug for SshAuth {

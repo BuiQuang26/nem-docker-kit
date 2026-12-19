@@ -164,6 +164,10 @@ pub async fn probe(
 
     // 2–3. Host key + login
     let is_password = matches!(auth, SshAuth::Password(_));
+    let key_perm_warn = match &auth {
+        SshAuth::KeyFile { path, .. } => nem_ssh::key_permission_warning(path),
+        _ => None,
+    };
     let mut config = SshConfig::new(target.clone(), auth);
     config.reject_unknown_host_key = is_password && trusted_host_key.is_none();
     config.expected_host_key = trusted_host_key.clone();
@@ -191,12 +195,14 @@ pub async fn probe(
 
     let session = match result {
         Ok(session) => {
-            steps.push(
-                StepId::Auth,
-                StepStatus::Ok,
-                format!("{}@{}", target.user, target.host),
-                ms(started.elapsed()),
-            );
+            let (status, detail) = match key_perm_warn {
+                Some(w) => (
+                    StepStatus::Warn,
+                    format!("{}@{} ({w})", target.user, target.host),
+                ),
+                None => (StepStatus::Ok, format!("{}@{}", target.user, target.host)),
+            };
+            steps.push(StepId::Auth, status, detail, ms(started.elapsed()));
             Arc::new(session)
         }
         Err(e) => {

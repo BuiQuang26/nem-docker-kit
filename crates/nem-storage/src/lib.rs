@@ -174,6 +174,12 @@ mod tests {
                 .unwrap();
         }
         let store = SqliteStore::open(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "database file must be owner-only (0600)");
+        }
         let ids: Vec<_> = store.list().unwrap().into_iter().map(|p| p.id.0).collect();
         assert_eq!(ids, ["b", "a"]);
         assert_eq!(

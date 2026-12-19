@@ -73,9 +73,20 @@ function fromProfile(p: ServerProfile): Form {
   };
 }
 
-/** Fields that change what a connection test would see. */
-const endpointKey = (f: Form) =>
-  JSON.stringify([f.host.trim(), f.port, f.user.trim(), f.authKind, f.agentFingerprint, f.keyPath, f.secret, f.proxyJump, f.transport, f.dockerSocket]);
+/** Fields that change what a connection test would see (never embeds plaintext secret). */
+const endpointKey = (f: Form, secretRev: number) =>
+  JSON.stringify([
+    f.host.trim(),
+    f.port,
+    f.user.trim(),
+    f.authKind,
+    f.agentFingerprint,
+    f.keyPath,
+    secretRev,
+    f.proxyJump,
+    f.transport,
+    f.dockerSocket,
+  ]);
 
 interface Props {
   /** Edit this server; absent = add a new one. */
@@ -93,6 +104,9 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
   const importWrap = useRef<HTMLDivElement>(null);
   const importBtn = useRef<HTMLButtonElement>(null);
   const [form, setForm] = useState<Form>(() => (editing ? fromProfile(editing) : EMPTY));
+  const [secretRev, setSecretRev] = useState(0);
+  const [clearSecret, setClearSecret] = useState(false);
+  const saveSecretTouched = useRef(false);
   const [report, setReport] = useState<{ key: string; report: ProbeReport } | null>(null);
   const [trusted, setTrusted] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<{ field: string; message: string } | null>(null);
@@ -110,6 +124,14 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
   }, [importOpen]);
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) => {
+    if (key === "saveSecret") saveSecretTouched.current = true;
+    if (key === "secret") {
+      setSecretRev((n) => n + 1);
+      if (value) setClearSecret(false);
+    }
+    if (key === "authKind") {
+      setClearSecret(false);
+    }
     setForm((f) => {
       const next = { ...f, [key]: value };
       // Trust applies to one host:port only.
@@ -120,10 +142,21 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
   };
 
   const secretStatus = useQuery({
-    queryKey: ["secretStatus", editing?.id],
-    queryFn: () => api.serverSecretStatus(editing!.id),
-    enabled: editing != null,
+    queryKey: ["secretStatus", editing?.id ?? null],
+    queryFn: () => api.serverSecretStatus(editing?.id ?? null),
   });
+
+  // Preserve session-only vs keychain preference when opening Edit, and reflect
+  // platforms without a native keychain so saving never silently upgrades RAM -> keychain.
+  useEffect(() => {
+    const st = secretStatus.data;
+    if (!st || saveSecretTouched.current) return;
+    if (!st.keychainAvailable) {
+      setForm((f) => (f.saveSecret ? { ...f, saveSecret: false } : f));
+    } else if (editing && (st.password || st.passphrase)) {
+      setForm((f) => (f.saveSecret === st.savedInKeychain ? f : { ...f, saveSecret: st.savedInKeychain }));
+    }
+  }, [editing, secretStatus.data]);
   const agentKeys = useQuery({
     queryKey: ["agentKeys"],
     queryFn: api.listAgentKeys,
@@ -159,7 +192,8 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
       production: form.production,
       allowSudo: form.allowSudo,
       secret: form.authKind === "agent" ? null : form.secret || null,
-      saveSecret: form.saveSecret,
+      saveSecret: keychainAvailable && form.saveSecret,
+      clearSecret: form.authKind === "keyFile" && clearSecret && !form.secret,
       trustedHostKey: trusted,
     };
   };
@@ -175,7 +209,7 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
     onSuccess: (r, { key }) => setReport({ key, report: r }),
     onError,
   });
-  const runProbe = (i: ServerInput) => test.mutateAsync({ input: i, key: endpointKey(form) });
+  const runProbe = (i: ServerInput) => test.mutateAsync({ input: i, key: endpointKey(form, secretRev) });
 
   const save = useMutation({
     mutationFn: () => api.saveServer(input()),
@@ -188,7 +222,7 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
     onSuccess: () => onDeleted(editing!.id),
   });
 
-  const fresh = report && report.key === endpointKey(form) ? report.report : null;
+  const fresh = report && report.key === endpointKey(form, secretRev) ? report.report : null;
   const seenKey = fresh?.hostKey?.fingerprint ?? null;
   const keyStatus = fresh?.hostKeyStatus ?? null;
   const isTrusted = keyStatus === "trusted" || (seenKey != null && trusted === seenKey);
@@ -248,12 +282,17 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
       ? { "aria-invalid": true, "aria-describedby": `${uid}-${field}-err` }
       : {};
 
+  const keychainAvailable = secretStatus.data?.keychainAvailable ?? true;
+  const savedInKeychain = secretStatus.data?.savedInKeychain ?? false;
   const savedSecret =
     form.authKind === "password"
       ? secretStatus.data?.password
       : form.authKind === "keyFile"
         ? secretStatus.data?.passphrase
         : false;
+  const savedSecretPlaceholder = savedInKeychain
+    ? t("serverForm.savedSecret")
+    : t("serverForm.savedSecretSession");
   const groupOptions = useMemo(
     () => [...new Set([...groups, "Production", "Staging", "Lab"])],
     [groups],
@@ -448,7 +487,13 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
                         type={showSecret ? "text" : "password"}
                         value={form.secret}
                         onChange={(e) => set("secret", e.target.value)}
-                        placeholder={savedSecret ? t("serverForm.savedSecret") : t("serverForm.optional")}
+                        placeholder={
+                          clearSecret
+                            ? t("serverForm.passphraseCleared")
+                            : savedSecret
+                              ? savedSecretPlaceholder
+                              : t("serverForm.optional")
+                        }
                         autoComplete="off"
                       />
                       <button
@@ -461,12 +506,32 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
                         <Icon name={showSecret ? "eyeOff" : "eye"} size={15} />
                       </button>
                     </span>
+                    {editing && savedSecret && !form.secret && (
+                      <span className="secret-meta">
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => {
+                            setClearSecret((v) => !v);
+                            setSecretRev((n) => n + 1);
+                          }}
+                        >
+                          {clearSecret ? t("serverForm.undoClear") : t("serverForm.clearPassphrase")}
+                        </button>
+                      </span>
+                    )}
                   </label>
                 </div>
                 <label className="check">
-                  <input type="checkbox" checked={form.saveSecret} onChange={(e) => set("saveSecret", e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    checked={keychainAvailable && form.saveSecret}
+                    disabled={!keychainAvailable}
+                    onChange={(e) => set("saveSecret", e.target.checked)}
+                  />
                   {t("serverForm.savePassphrase")}
                 </label>
+                {!keychainAvailable && <span className="hint">{t("serverForm.keychainUnavailable")}</span>}
               </>
             )}
 
@@ -479,7 +544,7 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
                       type={showSecret ? "text" : "password"}
                       value={form.secret}
                       onChange={(e) => set("secret", e.target.value)}
-                      placeholder={savedSecret ? t("serverForm.savedSecret") : ""}
+                      placeholder={savedSecret ? savedSecretPlaceholder : ""}
                       autoComplete="off"
                       {...invalid("secret")}
                     />
@@ -496,9 +561,15 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
                   {err("secret")}
                 </label>
                 <label className="check">
-                  <input type="checkbox" checked={form.saveSecret} onChange={(e) => set("saveSecret", e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    checked={keychainAvailable && form.saveSecret}
+                    disabled={!keychainAvailable}
+                    onChange={(e) => set("saveSecret", e.target.checked)}
+                  />
                   {t("serverForm.savePassword")}
                 </label>
+                {!keychainAvailable && <span className="hint">{t("serverForm.keychainUnavailable")}</span>}
               </>
             )}
           </fieldset>

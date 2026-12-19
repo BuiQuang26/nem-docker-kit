@@ -119,7 +119,7 @@ export const api = {
   deleteServer: (serverId: ServerId) => call<void>("delete_server", { serverId }),
   trustHostKey: (serverId: ServerId, fingerprint: string) =>
     call<void>("trust_host_key", { serverId, fingerprint }),
-  serverSecretStatus: (serverId: ServerId) =>
+  serverSecretStatus: (serverId: ServerId | null) =>
     call<SecretStatus>("server_secret_status", { serverId }),
   listAgentKeys: () => call<AgentKey[]>("list_agent_keys"),
   importSshConfig: () => call<SshConfigHost[]>("import_ssh_config"),
