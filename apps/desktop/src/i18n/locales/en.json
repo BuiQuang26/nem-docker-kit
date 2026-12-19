@@ -952,5 +952,34 @@
     "truncated": "… (only the end is kept)",
     "noOutput": "(no output)",
     "noRun": "No command run in this session yet."
+  },
+  "commandPalette": {
+    "label": "Quick search",
+    "placeholder": "Search servers, containers, stacks, images, volumes, networks…",
+    "results": "Search results",
+    "clear": "Clear search",
+    "empty": "No results for \"{{query}}\".",
+    "more_one": "+{{count}} more — keep typing to narrow",
+    "more_other": "+{{count}} more — keep typing to narrow",
+    "current": "Current",
+    "containerCount_one": "{{count}} container",
+    "containerCount_other": "{{count}} containers",
+    "editServer": "Edit server: {{name}}",
+    "connectServer": "Connect to {{name}}",
+    "disconnectServer": "Disconnect {{name}}",
+    "switchLanguage": "Switch language to {{language}}",
+    "hintMove": "Navigate",
+    "hintOpen": "Open",
+    "hintClose": "Close",
+    "groups": {
+      "servers": "Servers",
+      "containers": "Containers",
+      "compose": "Compose stacks",
+      "images": "Images",
+      "volumes": "Volumes",
+      "networks": "Networks",
+      "tabs": "Go to",
+      "actions": "Actions"
+    }
   }
 }

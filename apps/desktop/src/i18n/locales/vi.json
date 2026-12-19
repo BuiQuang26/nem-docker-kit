@@ -949,5 +949,34 @@
     "truncated": "… (chỉ giữ phần cuối)",
     "noOutput": "(không có output)",
     "noRun": "Chưa chạy lệnh nào trong phiên này."
+  },
+  "commandPalette": {
+    "label": "Tìm kiếm nhanh",
+    "placeholder": "Tìm server, container, stack, image, volume, network…",
+    "results": "Kết quả tìm kiếm",
+    "clear": "Xoá từ khoá",
+    "empty": "Không tìm thấy kết quả cho \"{{query}}\".",
+    "more_one": "+{{count}} kết quả khác — gõ thêm để thu hẹp",
+    "more_other": "+{{count}} kết quả khác — gõ thêm để thu hẹp",
+    "current": "Đang xem",
+    "containerCount_one": "{{count}} container",
+    "containerCount_other": "{{count}} container",
+    "editServer": "Sửa server: {{name}}",
+    "connectServer": "Kết nối tới {{name}}",
+    "disconnectServer": "Ngắt kết nối {{name}}",
+    "switchLanguage": "Đổi ngôn ngữ sang {{language}}",
+    "hintMove": "Di chuyển",
+    "hintOpen": "Mở",
+    "hintClose": "Đóng",
+    "groups": {
+      "servers": "Server",
+      "containers": "Containers",
+      "compose": "Compose stacks",
+      "images": "Images",
+      "volumes": "Volumes",
+      "networks": "Networks",
+      "tabs": "Đi tới",
+      "actions": "Thao tác"
+    }
   }
 }

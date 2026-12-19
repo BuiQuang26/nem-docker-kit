@@ -64,6 +64,16 @@ function containerTone(s: ContainerState, exitCode: number | null): Tone {
   }
 }
 
+export function ContainerDot({
+  state,
+  exitCode,
+}: {
+  state: ContainerState;
+  exitCode: number | null;
+}) {
+  return <span aria-hidden="true" className={dotClass[containerTone(state, exitCode)]} />;
+}
+
 export function ContainerStateBadge({
   state,
   exitCode,

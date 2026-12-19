@@ -11,9 +11,10 @@ interface Props {
   selectedId: ServerId | null;
   onSelect: (id: ServerId) => void;
   onAdd: () => void;
+  onSearch: () => void;
 }
 
-export function Sidebar({ servers, selectedId, onSelect, onAdd }: Props) {
+export function Sidebar({ servers, selectedId, onSelect, onAdd, onSearch }: Props) {
   const { t, i18n } = useTranslation();
 
   // Keep the order groups first appear in (profiles are stored in user order).
@@ -47,10 +48,12 @@ export function Sidebar({ servers, selectedId, onSelect, onAdd }: Props) {
       <button
         className="btn cmdk"
         type="button"
-        disabled
-        title={t("comingSoon.short")}
+        onClick={onSearch}
       >
-        <span>{t("sidebar.search")}</span>
+        <span className="cmdk-label">
+          <Icon name="search" size={14} />
+          <span>{t("sidebar.search")}</span>
+        </span>
         <span className="kbd">{navigator.userAgent.includes("Mac") ? "⌘K" : "Ctrl K"}</span>
       </button>
 

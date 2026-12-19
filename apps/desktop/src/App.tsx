@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "./api/client";
@@ -11,6 +11,7 @@ import type {
   ServerOverview,
   ServerProfile,
 } from "./api/types";
+import { CommandPalette } from "./components/CommandPalette";
 import { ComposeDetailView } from "./components/ComposeDetail";
 import { ComposeView, type Stack } from "./components/ComposeView";
 import { ContainerDetailView } from "./components/ContainerDetail";
@@ -29,6 +30,8 @@ import { VolumesView } from "./components/VolumesView";
 import { projectOf } from "./lib/compose";
 
 type DialogState = { mode: "add" } | { mode: "edit"; profile: ServerProfile } | null;
+
+const EMPTY_SERVERS: ServerListItem[] = [];
 
 export function App() {
   const { t } = useTranslation();
@@ -57,6 +60,10 @@ export function App() {
     setTab("containers");
     setOpenContainer(id);
   };
+  const showImage = (id: string) => {
+    setTab("images");
+    setOpenImage(id);
+  };
   const showVolume = (name: string) => {
     setTab("volumes");
     setOpenVolume(name);
@@ -70,6 +77,19 @@ export function App() {
     setOpenStack(name);
   };
   const [dialog, setDialog] = useState<DialogState>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        if (document.querySelector("dialog[open]:not(.cmdk-dialog)")) return;
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const servers = useQuery({
     queryKey: ["servers"],
@@ -133,7 +153,7 @@ export function App() {
       return changed ? { ...all, [serverId]: mine } : all;
     });
   }, [serverId, groups.data]);
-  const stackList: Stack[] = (() => {
+  const stackList = useMemo<Stack[]>(() => {
     const byName = new Map<string, Stack>();
     for (const g of groups.data ?? []) {
       if (g.project) byName.set(g.project, { name: g.project, project: projectOf(g), containers: g.containers });
@@ -142,7 +162,7 @@ export function App() {
       if (!byName.has(name)) byName.set(name, { name, project, containers: [] });
     }
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
-  })();
+  }, [groups.data, serverId, knownStacks]);
 
   const refreshAll = () => queryClient.invalidateQueries();
   const connect = useMutation({
@@ -185,10 +205,14 @@ export function App() {
     void refreshAll();
   };
 
-  const listed = servers.data?.find((s) => s.profile.id === serverId);
+  const serverList = servers.data ?? EMPTY_SERVERS;
+  const listed = serverList.find((s) => s.profile.id === serverId);
   // While the overview loads or fails, the header still comes from the server
   // list, so Edit stays reachable when the server cannot be reached.
-  const header = overview.data ?? (listed ? listedOverview(listed) : undefined);
+  const header = useMemo(
+    () => overview.data ?? (listed ? listedOverview(listed) : undefined),
+    [overview.data, listed],
+  );
   const info = overview.data?.info;
   const stacks = groups.data ? stackList.length : undefined;
   const counts = info
@@ -207,10 +231,11 @@ export function App() {
   return (
     <div className="shell">
       <Sidebar
-        servers={servers.data ?? []}
+        servers={serverList}
         selectedId={serverId}
         onSelect={selectServer}
         onAdd={() => setDialog({ mode: "add" })}
+        onSearch={() => setPaletteOpen(true)}
       />
       <main className="main">
         {header && !inDetail && (
@@ -382,6 +407,29 @@ export function App() {
           )}
         </div>
       </main>
+      {paletteOpen && (
+        <CommandPalette
+          servers={serverList}
+          currentServer={header}
+          connected={connected}
+          groups={groups.data}
+          stacks={stackList}
+          volumes={volumes.data}
+          networks={networks.data}
+          onClose={() => setPaletteOpen(false)}
+          onSelectServer={selectServer}
+          onOpenTab={setTab}
+          onOpenContainer={showContainer}
+          onOpenImage={showImage}
+          onOpenVolume={showVolume}
+          onOpenNetwork={showNetwork}
+          onOpenStack={showStack}
+          onAddServer={() => setDialog({ mode: "add" })}
+          onEditServer={(profile) => setDialog({ mode: "edit", profile })}
+          onConnect={(id) => connect.mutate(id)}
+          onDisconnect={(id) => disconnect.mutate(id)}
+        />
+      )}
       {dialog && (
         <ServerDialog
           key={dialog.mode === "edit" ? dialog.profile.id : "new"}
