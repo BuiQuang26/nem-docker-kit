@@ -42,6 +42,9 @@ export interface ServerInfo {
   containersTotal: number;
   containersRunning: number;
   images: number;
+  ncpu: number;
+  memTotal: number;
+  dockerRootDir: string;
 }
 
 export interface ServerListItem {
@@ -58,6 +61,8 @@ export interface ServerOverview {
   connection: ConnectionState;
   info: ServerInfo | null;
   builtin: boolean;
+  /** true: host key matched the saved one; false: accepted unseen (dev host); null: sample data or offline. */
+  hostKeyVerified: boolean | null;
 }
 
 /** Payload of the Add / Edit server form (src-tauri/src/form.rs). */
@@ -165,6 +170,50 @@ export interface ContainerGroup {
   workingDir: string | null;
   running: number;
   containers: ContainerSummary[];
+}
+
+export interface ImageSummary {
+  id: string;
+  /** `repo:tag` names; empty or `<none>:<none>` for a dangling image. */
+  tags: string[];
+  size: number;
+  created: number;
+  containers: number | null;
+}
+
+export interface DiskPart {
+  count: number;
+  size: number;
+  reclaimable: number;
+}
+
+export interface DiskUsage {
+  images: DiskPart;
+  containers: DiskPart;
+  volumes: DiskPart;
+  buildCache: DiskPart;
+}
+
+export interface DockerEvent {
+  time: number;
+  kind: string;
+  action: string;
+  name: string;
+  exitCode: number | null;
+}
+
+export interface FsUsage {
+  path: string;
+  mount: string;
+  total: number;
+  used: number;
+}
+
+export interface HostStats {
+  cpuPercent: number | null;
+  memTotal: number | null;
+  memUsed: number | null;
+  disk: FsUsage | null;
 }
 
 export interface CommandError {

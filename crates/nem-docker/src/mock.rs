@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nem_core::{
-    ComposeRef, ContainerState, ContainerSummary, PortMapping, ServerInfo, StatsSnapshot,
+    ComposeRef, ContainerState, ContainerSummary, DiskPart, DiskUsage, DockerEvent, FsUsage,
+    HostStats, ImageSummary, PortMapping, ServerInfo, StatsSnapshot,
 };
 
 use crate::{DockerApi, DockerError};
 
 const MB: u64 = 1024 * 1024;
+const GB: u64 = 1024 * MB;
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 
@@ -17,11 +19,39 @@ const DAY: i64 = 24 * HOUR;
 pub struct MockDocker {
     info: ServerInfo,
     containers: Vec<ContainerSummary>,
+    images: Vec<ImageSummary>,
+    disk: DiskUsage,
+    events: Vec<DockerEvent>,
+    host: HostStats,
 }
 
 impl MockDocker {
     pub fn new(info: ServerInfo, containers: Vec<ContainerSummary>) -> Self {
-        Self { info, containers }
+        let images = containers
+            .iter()
+            .map(|c| c.image.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|tag| image(&tag, 120 * MB, 1))
+            .collect();
+        Self {
+            host: HostStats {
+                cpu_percent: Some(3.0),
+                mem_total: Some(info.mem_total),
+                mem_used: Some(info.mem_total / 4),
+                disk: None,
+            },
+            info,
+            containers,
+            images,
+            disk: DiskUsage::default(),
+            events: Vec::new(),
+        }
+    }
+
+    /// CPU / memory of the host, as `/proc` would report them.
+    pub fn host_stats(&self) -> HostStats {
+        self.host.clone()
     }
 
     /// A busy production API host (matches the UI design).
@@ -151,8 +181,86 @@ impl MockDocker {
             containers_total: containers.len() as u32,
             containers_running: containers.iter().filter(|c| c.state.is_running()).count() as u32,
             images: 18,
+            ncpu: 8,
+            mem_total: 16 * GB,
+            docker_root_dir: "/var/lib/docker".into(),
         };
-        Self::new(info, containers)
+
+        let mut images = vec![
+            image("ghcr.io/nem/shop-api:1.8.2", 412 * MB, 2),
+            image("ghcr.io/nem/shop-api:1.8.1", 409 * MB, 0),
+            image("redis:7.4-alpine", 41 * MB, 1),
+            image("nginx:1.27", 192 * MB, 1),
+            image("prom/prometheus:v2.54", 285 * MB, 1),
+            image("grafana/grafana:11.2", 468 * MB, 1),
+            image("restic/restic:0.17", 38 * MB, 1),
+            image("postgres:16", 431 * MB, 0),
+            image("node:20-alpine", 135 * MB, 0),
+            image("traefik:v3.1", 172 * MB, 0),
+            image("n8nio/n8n:1.62", 1_210 * MB, 0),
+            image("alpine:3.20", 8 * MB, 0),
+            image("busybox:1.36", 4 * MB, 0),
+        ];
+        for i in 0..5 {
+            images.push(image(&format!("<none>:<none>#{i}"), (300 + 40 * i) * MB, 0));
+        }
+
+        let mut host = Self::new(info, containers);
+        host.images = images;
+        host.disk = DiskUsage {
+            images: DiskPart {
+                count: 18,
+                size: 6_660 * MB,
+                reclaimable: 2_300 * MB,
+            },
+            containers: DiskPart {
+                count: 7,
+                size: 1_180 * MB,
+                reclaimable: 120 * MB,
+            },
+            volumes: DiskPart {
+                count: 9,
+                size: 15_140 * MB,
+                reclaimable: 0,
+            },
+            build_cache: DiskPart {
+                count: 64,
+                size: 3_650 * MB,
+                reclaimable: 3_650 * MB,
+            },
+        };
+        let ev = |ago: i64, kind: &str, action: &str, name: &str, exit_code| DockerEvent {
+            time: now - ago,
+            kind: kind.into(),
+            action: action.into(),
+            name: name.into(),
+            exit_code,
+        };
+        host.events = vec![
+            ev(8, "container", "restart", "shop-api-nginx-1", None),
+            ev(70, "container", "die", "shop-api-nginx-1", Some(1)),
+            ev(23 * 60, "image", "pull", "nginx:1.27", None),
+            ev(6 * HOUR, "container", "die", "backup-nightly", Some(1)),
+            ev(
+                DAY + HOUR,
+                "container",
+                "start",
+                "monitoring-grafana-1",
+                None,
+            ),
+        ];
+        host.host = HostStats {
+            cpu_percent: Some(34.0),
+            mem_total: Some(16 * GB),
+            mem_used: Some(9_800 * MB),
+            disk: Some(FsUsage {
+                path: "/var/lib/docker".into(),
+                mount: "/".into(),
+                total: 200 * GB,
+                used: 71 * GB,
+            }),
+        };
+        host
     }
 
     /// A small host with a couple of containers.
@@ -186,7 +294,10 @@ impl MockDocker {
             compose_version: Some("2.27.1".into()),
             containers_total: 1,
             containers_running: 1,
-            images: 3,
+            images: 1,
+            ncpu: 2,
+            mem_total: 4 * GB,
+            docker_root_dir: "/var/lib/docker".into(),
         };
         Self::new(info, containers)
     }
@@ -210,6 +321,34 @@ impl DockerApi for MockDocker {
             .filter(|c| all || c.state.is_running())
             .cloned()
             .collect())
+    }
+
+    async fn list_images(&self) -> Result<Vec<ImageSummary>, DockerError> {
+        Ok(self.images.clone())
+    }
+
+    async fn disk_usage(&self) -> Result<DiskUsage, DockerError> {
+        Ok(self.disk)
+    }
+
+    async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
+        Ok(self.events.iter().take(limit).cloned().collect())
+    }
+}
+
+/// A sample image. Names like `<none>:<none>#2` stand for dangling images.
+fn image(tag: &str, size: u64, containers: u32) -> ImageSummary {
+    let dangling = tag.starts_with("<none>");
+    ImageSummary {
+        id: format!("sha256:{}", fake_id(tag)),
+        tags: if dangling {
+            vec!["<none>:<none>".into()]
+        } else {
+            vec![tag.into()]
+        },
+        size,
+        created: now() - 7 * DAY,
+        containers: Some(containers),
     }
 }
 

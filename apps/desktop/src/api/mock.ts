@@ -8,6 +8,10 @@ import type {
   ContainerGroup,
   ContainerState,
   ContainerSummary,
+  DiskUsage,
+  DockerEvent,
+  HostStats,
+  ImageSummary,
   ServerInfo,
   ProbeReport,
   ServerInput,
@@ -17,6 +21,7 @@ import type {
 } from "./types";
 
 const MB = 1024 * 1024;
+const GB = 1024 * MB;
 const DAY = 86_400;
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -109,18 +114,101 @@ const smallHost = (prefix: string) => [
 
 const hosts: Record<string, { info: ServerInfo; containers: ContainerSummary[] }> = {
   "prod-api-01": {
-    info: { dockerVersion: "27.3.1", apiVersion: "1.47", os: "Ubuntu 24.04", composeVersion: "2.29.7", containersTotal: 7, containersRunning: 5, images: 18 },
+    info: { dockerVersion: "27.3.1", apiVersion: "1.47", os: "Ubuntu 24.04", composeVersion: "2.29.7", containersTotal: 7, containersRunning: 5, images: 18, ncpu: 8, memTotal: 16 * GB, dockerRootDir: "/var/lib/docker" },
     containers: apiHost,
   },
   "prod-db-01": {
-    info: { dockerVersion: "26.1.4", apiVersion: "1.45", os: "Debian 12", composeVersion: "2.27.1", containersTotal: 1, containersRunning: 1, images: 3 },
+    info: { dockerVersion: "26.1.4", apiVersion: "1.45", os: "Debian 12", composeVersion: "2.27.1", containersTotal: 1, containersRunning: 1, images: 1, ncpu: 2, memTotal: 4 * GB, dockerRootDir: "/var/lib/docker" },
     containers: smallHost("prod-db"),
   },
   "staging-01": {
-    info: { dockerVersion: "26.1.4", apiVersion: "1.45", os: "Debian 12", composeVersion: "2.27.1", containersTotal: 1, containersRunning: 1, images: 3 },
+    info: { dockerVersion: "26.1.4", apiVersion: "1.45", os: "Debian 12", composeVersion: "2.27.1", containersTotal: 1, containersRunning: 1, images: 1, ncpu: 2, memTotal: 4 * GB, dockerRootDir: "/var/lib/docker" },
     containers: smallHost("staging"),
   },
 };
+
+function image(tag: string, sizeMb: number, containers: number): ImageSummary {
+  const dangling = tag.startsWith("<none>");
+  return {
+    id: `sha256:${tag}`,
+    tags: dangling ? ["<none>:<none>"] : [tag],
+    size: sizeMb * MB,
+    created: now() - 7 * DAY,
+    containers,
+  };
+}
+
+const apiImages: ImageSummary[] = [
+  image("ghcr.io/nem/shop-api:1.8.2", 412, 2),
+  image("ghcr.io/nem/shop-api:1.8.1", 409, 0),
+  image("redis:7.4-alpine", 41, 1),
+  image("nginx:1.27", 192, 1),
+  image("prom/prometheus:v2.54", 285, 1),
+  image("grafana/grafana:11.2", 468, 1),
+  image("restic/restic:0.17", 38, 1),
+  image("postgres:16", 431, 0),
+  image("node:20-alpine", 135, 0),
+  image("traefik:v3.1", 172, 0),
+  image("n8nio/n8n:1.62", 1210, 0),
+  image("alpine:3.20", 8, 0),
+  image("busybox:1.36", 4, 0),
+  ...[0, 1, 2, 3, 4].map((i) => image(`<none>#${i}`, 300 + 40 * i, 0)),
+];
+
+const apiDisk: DiskUsage = {
+  images: { count: 18, size: 6660 * MB, reclaimable: 2300 * MB },
+  containers: { count: 7, size: 1180 * MB, reclaimable: 120 * MB },
+  volumes: { count: 9, size: 15140 * MB, reclaimable: 0 },
+  buildCache: { count: 64, size: 3650 * MB, reclaimable: 3650 * MB },
+};
+
+const ev = (ago: number, kind: string, action: string, name: string, exitCode: number | null = null): DockerEvent => ({
+  time: now() - ago,
+  kind,
+  action,
+  name,
+  exitCode,
+});
+
+const apiEvents = (): DockerEvent[] => [
+  ev(8, "container", "restart", "shop-api-nginx-1"),
+  ev(70, "container", "die", "shop-api-nginx-1", 1),
+  ev(23 * 60, "image", "pull", "nginx:1.27"),
+  ev(6 * 3600, "container", "die", "backup-nightly", 1),
+  ev(DAY + 3600, "container", "start", "monitoring-grafana-1"),
+];
+
+/** CPU wanders a little on each poll so the meter visibly updates. */
+function hostStats(id: string): HostStats {
+  const info = hosts[id]?.info;
+  const big = id === "prod-api-01";
+  const total = info?.memTotal ?? 4 * GB;
+  return {
+    cpuPercent: Math.round((big ? 30 : 3) + Math.random() * 8),
+    memTotal: total,
+    memUsed: big ? 9800 * MB : total / 4,
+    disk: big
+      ? { path: "/var/lib/docker", mount: "/", total: 200 * GB, used: 71 * GB }
+      : { path: "/var/lib/docker", mount: "/", total: 40 * GB, used: 6 * GB },
+  };
+}
+
+function imagesOf(id: string): ImageSummary[] {
+  if (id === "prod-api-01") return apiImages;
+  return [...new Set(hosts[id].containers.map((x) => x.image))].map((tag) => image(tag, 120, 1));
+}
+
+function diskOf(id: string): DiskUsage {
+  if (id === "prod-api-01") return apiDisk;
+  const imgs = imagesOf(id);
+  const size = imgs.reduce((n, i) => n + i.size, 0);
+  return {
+    images: { count: imgs.length, size, reclaimable: 0 },
+    containers: { count: hosts[id].containers.length, size: 2 * MB, reclaimable: 0 },
+    volumes: { count: 0, size: 0, reclaimable: 0 },
+    buildCache: { count: 0, size: 0, reclaimable: 0 },
+  };
+}
 
 function groupByCompose(containers: ContainerSummary[]): ContainerGroup[] {
   const projects = new Map<string, ContainerSummary[]>();
@@ -279,12 +367,29 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         connection: connections[p.id] ?? { state: "disconnected" },
         info: connections[p.id]?.state === "connected" ? (hosts[p.id]?.info ?? null) : null,
         builtin: builtinIds.has(p.id),
+        hostKeyVerified:
+          connections[p.id]?.state === "connected" && !builtinIds.has(p.id) ? true : null,
       } as T;
     case "list_container_groups":
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (!hosts[p.id] || connections[p.id]?.state !== "connected")
         throw fail("notConnected", `server ${id} is not connected`);
       return groupByCompose([...hosts[p.id].containers]) as T;
+    case "list_images":
+    case "disk_usage":
+    case "recent_events":
+    case "host_stats": {
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (!hosts[p.id] || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
+      if (cmd === "list_images") return imagesOf(p.id) as T;
+      if (cmd === "disk_usage") {
+        await new Promise((r) => setTimeout(r, 600)); // /system/df is slow
+        return diskOf(p.id) as T;
+      }
+      if (cmd === "recent_events") return (p.id === "prod-api-01" ? apiEvents() : []) as T;
+      return hostStats(p.id) as T;
+    }
     case "connect_server":
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (!builtinIds.has(p.id)) {
@@ -295,7 +400,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         }
         // Saved servers "connect" to an empty sample host.
         hosts[p.id] ??= {
-          info: { dockerVersion: "27.3.1", apiVersion: "1.47", os: "Ubuntu 24.04", composeVersion: "2.29.7", containersTotal: 1, containersRunning: 1, images: 2 },
+          info: { dockerVersion: "27.3.1", apiVersion: "1.47", os: "Ubuntu 24.04", composeVersion: "2.29.7", containersTotal: 1, containersRunning: 1, images: 1, ncpu: 2, memTotal: 4 * GB, dockerRootDir: "/var/lib/docker" },
           containers: smallHost(p.id),
         };
       }

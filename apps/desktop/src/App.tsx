@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "./api/client";
 import type { CommandError, ServerId, ServerOverview, ServerProfile } from "./api/types";
 import { ContainersView } from "./components/ContainersView";
+import { OverviewView } from "./components/OverviewView";
 import { ResourceTabs, type Tab } from "./components/ResourceTabs";
 import { ServerDialog } from "./components/ServerDialog";
 import { ServerHeader } from "./components/ServerHeader";
@@ -16,7 +17,7 @@ export function App() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState<ServerId | null>(null);
-  const [tab, setTab] = useState<Tab>("containers");
+  const [tab, setTab] = useState<Tab>("overview");
   const [dialog, setDialog] = useState<DialogState>(null);
 
   const servers = useQuery({ queryKey: ["servers"], queryFn: api.listServers });
@@ -77,7 +78,10 @@ export function App() {
   };
 
   const info = overview.data?.info;
-  const counts = info ? { containers: info.containersTotal, images: info.images } : {};
+  const stacks = groups.data?.filter((g) => g.project != null).length;
+  const counts = info
+    ? { containers: info.containersTotal, images: info.images, compose: stacks }
+    : {};
   const groupNames = [...new Set((servers.data ?? []).map((s) => s.profile.group))];
 
   return (
@@ -129,6 +133,8 @@ export function App() {
               }
               onEdit={() => setDialog({ mode: "edit", profile: overview.data.profile })}
             />
+          ) : tab === "overview" && overview.data ? (
+            <OverviewView overview={overview.data} groups={groups.data} onOpen={setTab} />
           ) : tab !== "containers" ? (
             <div className="empty">
               <h2>{t("comingSoon.title")}</h2>

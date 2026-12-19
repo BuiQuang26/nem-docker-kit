@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nem_core::{
-    ActiveTransport, AuthMethod, ConnectionState, ContainerSummary, ServerId, ServerInfo,
-    ServerProfile, TransportPreference,
+    ActiveTransport, AuthMethod, ConnectionState, ContainerSummary, DiskUsage, DockerEvent,
+    HostStats, ImageSummary, ServerId, ServerInfo, ServerProfile, TransportPreference,
 };
 use nem_docker::mock::MockDocker;
 use nem_docker::{DockerApi, DockerError};
@@ -39,6 +39,43 @@ impl Backend {
         match self {
             Self::Mock(m) => m.list_containers(all).await,
             Self::Remote(r) => r.list_containers(all).await,
+        }
+    }
+
+    pub async fn list_images(&self) -> Result<Vec<ImageSummary>, DockerError> {
+        match self {
+            Self::Mock(m) => m.list_images().await,
+            Self::Remote(r) => r.list_images().await,
+        }
+    }
+
+    pub async fn disk_usage(&self) -> Result<DiskUsage, DockerError> {
+        match self {
+            Self::Mock(m) => m.disk_usage().await,
+            Self::Remote(r) => r.disk_usage().await,
+        }
+    }
+
+    pub async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
+        match self {
+            Self::Mock(m) => m.recent_events(limit).await,
+            Self::Remote(r) => r.recent_events(limit).await,
+        }
+    }
+
+    pub async fn host_stats(&self) -> Result<HostStats, CommandError> {
+        match self {
+            Self::Mock(m) => Ok(m.host_stats()),
+            Self::Remote(r) => Ok(r.host_stats().await?),
+        }
+    }
+
+    /// `Some(true)` when the host key matched the stored one, `Some(false)`
+    /// when it was accepted unseen (dev host), `None` for sample data.
+    pub fn host_key_verified(&self) -> Option<bool> {
+        match self {
+            Self::Mock(_) => None,
+            Self::Remote(r) => Some(matches!(r.host_key_check(), HostKeyCheck::Trusted)),
         }
     }
 

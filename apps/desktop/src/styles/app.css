@@ -1017,3 +1017,331 @@ select {
   justify-content: center;
   gap: 10px;
 }
+
+/* ---------- Overview ---------- */
+
+/* Disk usage series. Dark-surface categorical steps (blue, aqua, violet,
+   magenta), checked with the dataviz palette validator on --surface: they
+   stay clear of the amber/red status colours used for warnings. */
+:root {
+  --series-1: #338ced;
+  --series-2: #00a888;
+  --series-3: #9887ef;
+  --series-4: #e24d8b;
+}
+
+.small {
+  font-size: 12px;
+}
+.ok-text {
+  color: var(--ok-text);
+}
+.danger-text {
+  color: var(--danger-text);
+}
+.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--link);
+  font-size: 12px;
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--accent-text);
+}
+.btn-sm {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.overview {
+  padding: 20px 28px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ov-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+}
+.ov-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+}
+.ov-card-link {
+  cursor: pointer;
+}
+.ov-card-link:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+}
+.ov-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.ov-value {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.ov-value small {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.ov-foot {
+  display: flex;
+  gap: 12px;
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+.meter {
+  margin-top: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+.meter-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-2);
+  transition: width 0.4s ease;
+}
+
+.ov-cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  align-items: flex-start;
+}
+.ov-main {
+  flex: 999 1 480px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.ov-side {
+  flex: 1 1 300px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ov-section {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+}
+.ov-section h2 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.ov-section > p {
+  margin: 0;
+}
+.ov-section-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 12px;
+}
+.ov-section-head h2 {
+  margin: 0;
+}
+.ov-head-end {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.ov-inline-error {
+  color: var(--danger-text);
+  font-size: 13px;
+}
+
+/* Stacked bar: thin, 2px surface gaps between segments, rounded ends. */
+.stack-wrap {
+  position: relative;
+  margin: 16px 0 14px;
+}
+.stack {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+}
+.stack-seg {
+  min-width: 3px;
+  transition: opacity 0.15s;
+}
+.stack-seg:first-child {
+  border-radius: 4px 0 0 4px;
+}
+.stack-seg:last-child {
+  border-radius: 0 4px 4px 0;
+}
+.stack-seg:only-child {
+  border-radius: 4px;
+}
+.stack-seg.dim {
+  opacity: 0.35;
+}
+.seg-images {
+  background: var(--series-1);
+}
+.seg-containers {
+  background: var(--series-2);
+}
+.seg-volumes {
+  background: var(--series-3);
+}
+.seg-buildCache {
+  background: var(--series-4);
+}
+.viz-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
+}
+
+.legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 16px;
+  font-size: 13px;
+}
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 4px;
+}
+.legend li.active {
+  background: var(--surface-selected);
+}
+.legend strong {
+  margin-left: auto;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.swatch {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.stacks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.stack-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.stack-card:hover {
+  background: var(--surface-hover);
+}
+.stack-card.tone-warn {
+  border-color: #5a4520;
+  background: #1c1a15;
+}
+.stack-card.tone-danger {
+  border-color: var(--danger-border);
+  background: #1e1517;
+}
+.stack-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+.events li {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+}
+.events time {
+  flex: 0 0 60px;
+  padding-top: 1px;
+}
+.event-text {
+  display: flex;
+  min-width: 0;
+  gap: 0 4px;
+}
+.event-text strong {
+  font-weight: 500;
+}
+
+.ov-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 10px 12px;
+  font-size: 13px;
+}
+.ov-dl dt {
+  color: var(--text-muted);
+}
+.ov-dl dd {
+  margin: 0;
+  min-width: 0;
+}

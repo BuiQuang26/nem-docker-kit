@@ -123,6 +123,11 @@ pub struct ServerInfo {
     pub containers_total: u32,
     pub containers_running: u32,
     pub images: u32,
+    /// CPUs and memory the daemon sees (`NCPU`, `MemTotal` of `/info`).
+    pub ncpu: u32,
+    pub mem_total: u64,
+    /// Where Docker keeps its data, e.g. `/var/lib/docker`.
+    pub docker_root_dir: String,
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ pub use http::{Connector, HttpDocker};
 
 use std::future::Future;
 
-use nem_core::{ContainerSummary, ServerInfo};
+use nem_core::{ContainerSummary, DiskUsage, DockerEvent, ImageSummary, ServerInfo};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DockerError {
@@ -36,4 +36,34 @@ pub trait DockerApi: Send + Sync {
         &self,
         all: bool,
     ) -> impl Future<Output = Result<Vec<ContainerSummary>, DockerError>> + Send;
+
+    /// `GET /images/json`.
+    fn list_images(&self) -> impl Future<Output = Result<Vec<ImageSummary>, DockerError>> + Send;
+
+    /// `GET /system/df`. Slow on hosts with many volumes: the daemon walks
+    /// them to measure their size.
+    fn disk_usage(&self) -> impl Future<Output = Result<DiskUsage, DockerError>> + Send;
+
+    /// The latest `limit` container and image events, newest first.
+    fn recent_events(
+        &self,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<DockerEvent>, DockerError>> + Send;
 }
+
+/// Event actions worth listing on the Overview screen. `kill`, `stop`,
+/// `exec_*`, `attach`, … are left out: they repeat what `die` says or are
+/// noise from health checks.
+pub const LISTED_EVENTS: &[&str] = &[
+    "create",
+    "start",
+    "restart",
+    "die",
+    "oom",
+    "health_status",
+    "pause",
+    "unpause",
+    "destroy",
+    "pull",
+    "delete",
+];

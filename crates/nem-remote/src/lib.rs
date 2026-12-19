@@ -7,13 +7,19 @@
 //! The CLI fallback (`docker … --format json`, optionally with sudo) is not
 //! implemented yet.
 
+mod hoststats;
 mod probe;
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nem_core::{ActiveTransport, ContainerSummary, ServerInfo, ServerProfile, TransportPreference};
+use nem_core::{
+    ActiveTransport, ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageSummary, ServerInfo,
+    ServerProfile, TransportPreference,
+};
 use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
+use tokio::sync::{Mutex, OnceCell};
+
 use nem_ssh::{HostKeyCheck, SshAuth, SshConfig, SshError, SshSession, SshStream, SshTarget};
 
 pub use probe::{HostKeyStatus, ProbeReport, ProbeStep, StepId, StepStatus, probe};
@@ -88,6 +94,8 @@ pub struct RemoteHost {
     /// Filled in the background after connecting (it needs the Docker CLI).
     compose_version: Arc<OnceLock<String>>,
     timings: ConnectTimings,
+    cpu: Mutex<hoststats::CpuSampler>,
+    docker_root: OnceCell<String>,
 }
 
 impl RemoteHost {
@@ -122,6 +130,26 @@ impl RemoteHost {
     pub async fn disconnect(&self) {
         self.session.disconnect().await;
     }
+
+    /// CPU / memory of the host and the disk holding `docker_root`.
+    ///
+    /// Runs one shell command. Hosts without `/proc` (not Linux) give empty
+    /// figures rather than an error.
+    pub async fn host_stats(&self) -> Result<HostStats, RemoteError> {
+        let docker_root = self
+            .docker_root
+            .get_or_try_init(|| async {
+                Ok::<_, DockerError>(self.docker.server_info().await?.docker_root_dir)
+            })
+            .await?;
+        // Holding the lock keeps two polls from interleaving their samples.
+        let mut cpu = self.cpu.lock().await;
+        let cmd = hoststats::command(docker_root, cpu.needs_two_samples());
+        let out = self.session.exec(&cmd).await?;
+        let parsed = hoststats::parse(&String::from_utf8_lossy(&out.stdout));
+        let percent = cpu.update(&parsed.cpu);
+        Ok(hoststats::into_stats(parsed, percent, docker_root))
+    }
 }
 
 impl DockerApi for RemoteHost {
@@ -133,6 +161,18 @@ impl DockerApi for RemoteHost {
 
     async fn list_containers(&self, all: bool) -> Result<Vec<ContainerSummary>, DockerError> {
         self.docker.list_containers(all).await
+    }
+
+    async fn list_images(&self) -> Result<Vec<ImageSummary>, DockerError> {
+        self.docker.list_images().await
+    }
+
+    async fn disk_usage(&self) -> Result<DiskUsage, DockerError> {
+        self.docker.disk_usage().await
+    }
+
+    async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
+        self.docker.recent_events(limit).await
     }
 }
 
@@ -201,6 +241,8 @@ pub async fn connect(
         docker,
         compose_version,
         timings,
+        cpu: Mutex::default(),
+        docker_root: OnceCell::new(),
     })
 }
 

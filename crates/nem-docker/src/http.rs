@@ -12,11 +12,11 @@ use hyper::body::Bytes;
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use nem_core::{ContainerSummary, ServerInfo};
+use nem_core::{ContainerSummary, DiskUsage, DockerEvent, ImageSummary, ServerInfo};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
-use crate::{DockerApi, DockerError, parse};
+use crate::{DockerApi, DockerError, LISTED_EVENTS, parse};
 
 /// Opens a fresh byte stream to the Docker daemon.
 pub trait Connector: Send + Sync + 'static {
@@ -174,6 +174,9 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             containers_total: info.containers,
             containers_running: info.containers_running,
             images: info.images,
+            ncpu: info.ncpu,
+            mem_total: info.mem_total,
+            docker_root_dir: info.docker_root_dir,
         })
     }
 
@@ -183,6 +186,62 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             .await?;
         parse::containers_from_json(&self.get(&path).await?)
     }
+
+    async fn list_images(&self) -> Result<Vec<ImageSummary>, DockerError> {
+        let path = self.versioned("/images/json").await?;
+        parse::images_from_json(&self.get(&path).await?)
+    }
+
+    async fn disk_usage(&self) -> Result<DiskUsage, DockerError> {
+        let path = self.versioned("/system/df").await?;
+        parse::disk_usage_from_json(&self.get(&path).await?)
+    }
+
+    async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
+        // `until` must not be ahead of the daemon's clock, or the stream
+        // stays open until then: take "now" from the daemon itself.
+        let info = parse::info_from_json(&self.get(&self.versioned("/info").await?).await?)?;
+        let now = parse::unix_from_rfc3339(&info.system_time).ok_or_else(|| {
+            DockerError::Transport(format!("cannot read daemon time {:?}", info.system_time))
+        })?;
+        let filters = events_filter();
+
+        // A container in a restart loop logs thousands of events a day, so
+        // look at the last hour first and only widen when it is quiet.
+        let mut events = Vec::new();
+        for window in [3600, 24 * 3600] {
+            let path = self
+                .versioned(&format!(
+                    "/events?since={}&until={now}&filters={filters}",
+                    now - window
+                ))
+                .await?;
+            events = parse::events_from_json(&self.get(&path).await?)?;
+            if events.len() >= limit {
+                break;
+            }
+        }
+        events.truncate(limit);
+        Ok(events)
+    }
+}
+
+/// `{"type":["container","image"],"event":[…]}`, percent-encoded.
+fn events_filter() -> String {
+    let json = serde_json::json!({
+        "type": ["container", "image"],
+        "event": LISTED_EVENTS,
+    })
+    .to_string();
+    let mut out = String::with_capacity(json.len() * 2);
+    for b in json.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 #[cfg(all(test, unix))]

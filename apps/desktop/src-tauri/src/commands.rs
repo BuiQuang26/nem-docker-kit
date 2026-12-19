@@ -1,7 +1,8 @@
 //! Tauri commands. Names and payloads mirror `src/api/types.ts`.
 
 use nem_core::{
-    ConnectionState, ContainerGroup, ServerId, ServerInfo, ServerProfile, group_by_compose,
+    ConnectionState, ContainerGroup, DiskUsage, DockerEvent, HostStats, ImageSummary, ServerId,
+    ServerInfo, ServerProfile, group_by_compose,
 };
 use nem_remote::ProbeReport;
 use nem_ssh::{AgentKey, SshConfigHost};
@@ -30,7 +31,12 @@ pub struct ServerOverview {
     pub connection: ConnectionState,
     pub info: Option<ServerInfo>,
     pub builtin: bool,
+    /// See `Backend::host_key_verified`; `None` while not connected.
+    pub host_key_verified: Option<bool>,
 }
+
+/// Events listed on the Overview screen.
+const RECENT_EVENTS: usize = 12;
 
 #[tauri::command]
 pub async fn list_servers(state: State<'_, AppState>) -> Result<Vec<ServerListItem>, CommandError> {
@@ -51,6 +57,38 @@ pub async fn list_container_groups(
     server_id: ServerId,
 ) -> Result<Vec<ContainerGroup>, CommandError> {
     list_container_groups_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn list_images(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<Vec<ImageSummary>, CommandError> {
+    list_images_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn disk_usage(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<DiskUsage, CommandError> {
+    disk_usage_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn recent_events(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<Vec<DockerEvent>, CommandError> {
+    recent_events_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn host_stats(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<HostStats, CommandError> {
+    host_stats_impl(&state, &server_id).await
 }
 
 #[tauri::command]
@@ -155,13 +193,13 @@ async fn server_overview_impl(
     id: &ServerId,
 ) -> Result<ServerOverview, CommandError> {
     let profile = state.profile(id)?;
-    let info = match state.backend(id).await {
+    let (info, host_key_verified) = match state.backend(id).await {
         Ok(backend) => {
             let info = backend.server_info().await?;
             state.set_container_count(id, info.containers_total).await;
-            Some(info)
+            (Some(info), backend.host_key_verified())
         }
-        Err(_) => None,
+        Err(_) => (None, None),
     };
     Ok(ServerOverview {
         address: profile.address(),
@@ -169,6 +207,7 @@ async fn server_overview_impl(
         builtin: state.is_builtin(id),
         profile,
         info,
+        host_key_verified,
     })
 }
 
@@ -180,6 +219,38 @@ async fn list_container_groups_impl(
     let containers = state.backend(id).await?.list_containers(true).await?;
     state.set_container_count(id, containers.len() as u32).await;
     Ok(group_by_compose(containers))
+}
+
+async fn list_images_impl(
+    state: &AppState,
+    id: &ServerId,
+) -> Result<Vec<ImageSummary>, CommandError> {
+    state.profile(id)?;
+    let mut images = state.backend(id).await?.list_images().await?;
+    images.sort_by_key(|i| std::cmp::Reverse(i.created));
+    Ok(images)
+}
+
+async fn disk_usage_impl(state: &AppState, id: &ServerId) -> Result<DiskUsage, CommandError> {
+    state.profile(id)?;
+    Ok(state.backend(id).await?.disk_usage().await?)
+}
+
+async fn recent_events_impl(
+    state: &AppState,
+    id: &ServerId,
+) -> Result<Vec<DockerEvent>, CommandError> {
+    state.profile(id)?;
+    Ok(state
+        .backend(id)
+        .await?
+        .recent_events(RECENT_EVENTS)
+        .await?)
+}
+
+async fn host_stats_impl(state: &AppState, id: &ServerId) -> Result<HostStats, CommandError> {
+    state.profile(id)?;
+    state.backend(id).await?.host_stats().await
 }
 
 #[cfg(test)]
@@ -235,6 +306,22 @@ mod tests {
         let groups = list_container_groups_impl(&state, &id).await.unwrap();
         let names: Vec<_> = groups.iter().map(|g| g.project.as_deref()).collect();
         assert_eq!(names, [Some("monitoring"), Some("shop-api"), None]);
+
+        assert_eq!(
+            overview.host_key_verified, None,
+            "sample data has no host key"
+        );
+        let images = list_images_impl(&state, &id).await.unwrap();
+        assert_eq!(images.iter().filter(|i| i.is_dangling()).count(), 5);
+        let df = disk_usage_impl(&state, &id).await.unwrap();
+        assert!(df.reclaimable() > 0 && df.reclaimable() < df.total());
+        let events = recent_events_impl(&state, &id).await.unwrap();
+        assert!(
+            events.windows(2).all(|w| w[0].time >= w[1].time),
+            "newest first"
+        );
+        let host = host_stats_impl(&state, &id).await.unwrap();
+        assert_eq!(host.cpu_percent, Some(34.0));
     }
 
     #[tokio::test]
@@ -362,6 +449,20 @@ mod tests {
                 .docker_version
                 .starts_with(char::is_numeric)
         );
+        assert_eq!(overview.host_key_verified, Some(false), "dev host: TOFU");
+
+        // Overview data from the real daemon and host.
+        let images = list_images_impl(&state, &id).await.unwrap();
+        assert!(!images.is_empty());
+        let df = disk_usage_impl(&state, &id).await.unwrap();
+        assert!(df.images.size > 0);
+        recent_events_impl(&state, &id).await.unwrap();
+        let first = host_stats_impl(&state, &id).await.unwrap();
+        assert!(first.cpu_percent.is_some(), "two samples on the first call");
+        assert!(first.mem_used.unwrap() < first.mem_total.unwrap());
+        assert!(first.disk.is_some());
+        let second = host_stats_impl(&state, &id).await.unwrap();
+        assert!(second.cpu_percent.is_some(), "compared with the first call");
 
         // Reconnecting checks the host key stored on first use.
         state.disconnect(&id).await;

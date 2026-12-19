@@ -9,7 +9,8 @@ import { ContainerStateBadge } from "./Status";
 type Filter = "all" | "running" | "stopped" | "error";
 const FILTERS: Filter[] = ["all", "running", "stopped", "error"];
 
-function isError(c: ContainerSummary) {
+/** Dead, restarting, or exited with a non-zero code: the "Lỗi" filter. */
+export function isError(c: ContainerSummary) {
   return (
     c.state === "dead" ||
     c.state === "restarting" ||

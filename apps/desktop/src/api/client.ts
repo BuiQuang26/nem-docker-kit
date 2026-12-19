@@ -4,6 +4,10 @@ import { mockInvoke } from "./mock";
 import type {
   AgentKey,
   ContainerGroup,
+  DiskUsage,
+  DockerEvent,
+  HostStats,
+  ImageSummary,
   ProbeReport,
   SecretStatus,
   ServerId,
@@ -27,6 +31,10 @@ export const api = {
   serverOverview: (serverId: ServerId) => call<ServerOverview>("server_overview", { serverId }),
   listContainerGroups: (serverId: ServerId) =>
     call<ContainerGroup[]>("list_container_groups", { serverId }),
+  listImages: (serverId: ServerId) => call<ImageSummary[]>("list_images", { serverId }),
+  diskUsage: (serverId: ServerId) => call<DiskUsage>("disk_usage", { serverId }),
+  recentEvents: (serverId: ServerId) => call<DockerEvent[]>("recent_events", { serverId }),
+  hostStats: (serverId: ServerId) => call<HostStats>("host_stats", { serverId }),
   connectServer: (serverId: ServerId) => call<ServerOverview>("connect_server", { serverId }),
   disconnectServer: (serverId: ServerId) => call<void>("disconnect_server", { serverId }),
   testConnection: (input: ServerInput) => call<ProbeReport>("test_connection", { input }),
