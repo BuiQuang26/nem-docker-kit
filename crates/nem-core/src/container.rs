@@ -99,6 +99,21 @@ pub struct ContainerSummary {
     /// Named and anonymous volumes it mounts (bind mounts left out).
     #[serde(default)]
     pub volumes: Vec<VolumeMount>,
+    /// Networks it is attached to, running or not.
+    #[serde(default)]
+    pub networks: Vec<ContainerNetwork>,
+}
+
+/// A network a container is attached to, from `GET /containers/json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerNetwork {
+    pub name: String,
+    /// Empty when the daemon does not say: a stopped container that joined
+    /// the network after it stopped has no endpoint yet. Match by name then.
+    pub network_id: String,
+    /// IPv4 address; `None` while the container is not running.
+    pub ip: Option<String>,
 }
 
 /// A volume mounted into a container, from `GET /containers/json`.

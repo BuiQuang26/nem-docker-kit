@@ -14,16 +14,17 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use nem_core::{
     ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
-    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, PullResult, ServerInfo,
-    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerInfo, VolumeCreate,
+    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
 use crate::{
     DockerApi, DockerError, LISTED_EVENTS, MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS,
-    STOP_TIMEOUT_SECS, check_container_ref, check_image_ref, check_volume_name, container, image,
-    parse, volume,
+    STOP_TIMEOUT_SECS, check_container_ref, check_image_ref, check_network_ref, check_volume_name,
+    container, image, network, parse, volume,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -508,6 +509,84 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             .request_alone(Method::POST, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
             .await?;
         volume::pruned_from_json(&body)
+    }
+
+    async fn list_networks(&self) -> Result<Vec<NetworkSummary>, DockerError> {
+        network::list_from_json(&self.versioned_get("/networks").await?)
+    }
+
+    async fn inspect_network(&self, network: &str) -> Result<NetworkDetail, DockerError> {
+        check_network_ref(network)?;
+        network::detail_from_json(
+            &self
+                .versioned_get(&format!("/networks/{network}?verbose=false"))
+                .await?,
+        )
+    }
+
+    async fn create_network(&self, spec: &NetworkCreate) -> Result<NetworkDetail, DockerError> {
+        check_network_ref(&spec.name)?;
+        let path = self.versioned("/networks/create").await?;
+        let body = network::create_body(spec).to_string();
+        let answer = self
+            .request_with(Method::POST, &path, Bytes::from(body))
+            .await?;
+        let id = network::created_id(&answer)?;
+        self.inspect_network(&id).await
+    }
+
+    async fn remove_network(&self, network: &str) -> Result<(), DockerError> {
+        check_network_ref(network)?;
+        let path = self.versioned(&format!("/networks/{network}")).await?;
+        self.request(Method::DELETE, &path).await.map(drop)
+    }
+
+    async fn connect_network(
+        &self,
+        network: &str,
+        spec: &NetworkConnect,
+    ) -> Result<(), DockerError> {
+        check_network_ref(network)?;
+        check_container_ref(&spec.container)?;
+        let mut endpoint = serde_json::json!({});
+        if !spec.aliases.is_empty() {
+            endpoint["Aliases"] = serde_json::json!(spec.aliases);
+        }
+        if let Some(ip) = &spec.ipv4 {
+            endpoint["IPAMConfig"] = serde_json::json!({ "IPv4Address": ip });
+        }
+        let body = serde_json::json!({ "Container": spec.container, "EndpointConfig": endpoint });
+        let path = self
+            .versioned(&format!("/networks/{network}/connect"))
+            .await?;
+        self.request_with(Method::POST, &path, Bytes::from(body.to_string()))
+            .await
+            .map(drop)
+    }
+
+    async fn disconnect_network(
+        &self,
+        network: &str,
+        container: &str,
+        force: bool,
+    ) -> Result<(), DockerError> {
+        check_network_ref(network)?;
+        check_container_ref(container)?;
+        let body = serde_json::json!({ "Container": container, "Force": force });
+        let path = self
+            .versioned(&format!("/networks/{network}/disconnect"))
+            .await?;
+        self.request_with(Method::POST, &path, Bytes::from(body.to_string()))
+            .await
+            .map(drop)
+    }
+
+    async fn prune_networks(&self) -> Result<NetworksRemoved, DockerError> {
+        let path = self.versioned("/networks/prune").await?;
+        let body = self
+            .request_alone(Method::POST, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
+            .await?;
+        network::pruned_from_json(&body)
     }
 }
 

@@ -20,6 +20,11 @@ import type {
   ImagesRemoved,
   LogLine,
   LogsQuery,
+  NetworkConnect,
+  NetworkCreate,
+  NetworkDetail,
+  NetworkSummary,
+  NetworksRemoved,
   ServerInfo,
   ProbeReport,
   PullResult,
@@ -33,6 +38,7 @@ import type {
   VolumeUsage,
   VolumesRemoved,
 } from "./types";
+import { cidrContains, isBlockStart, isValidAlias, isValidNetworkName, parseCidr, parseIp } from "../lib/networks";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -108,6 +114,7 @@ function c(
       ? { cpuPercent: stats[0], memUsedBytes: stats[1] * MB, memLimitBytes: stats[2] * MB }
       : null,
     volumes: [],
+    networks: [],
   };
 }
 
@@ -583,6 +590,279 @@ function pruneVolumes(id: string, all: boolean): VolumesRemoved {
   return out;
 }
 
+// ----- networks -----
+
+interface MockNetwork {
+  network: NetworkSummary;
+  options: Record<string, string>;
+}
+
+const ACTIVE = new Set(["running", "paused", "restarting"]);
+
+function ipv4ToString(v: bigint): string {
+  return [24n, 16n, 8n, 0n].map((s) => String((v >> s) & 255n)).join(".");
+}
+
+function mockNetwork(
+  name: string,
+  driver: string,
+  subnet: string | null,
+  ageDays: number,
+  extra: Partial<NetworkSummary> = {},
+): MockNetwork {
+  const c = subnet ? parseCidr(subnet) : null;
+  const project = extra.composeProject ?? null;
+  const labels: Record<string, string> = project
+    ? { "com.docker.compose.project": project, "com.docker.compose.network": name.replace(`${project}_`, "") }
+    : {};
+  const id = fakeHex(`net-${name}`);
+  return {
+    network: {
+      id,
+      name,
+      driver,
+      scope: "local",
+      created: now() - ageDays * DAY,
+      internal: false,
+      attachable: false,
+      ipv6: false,
+      pools: subnet ? [{ subnet, gateway: c ? ipv4ToString(c.ip.value + 1n) : null, ipRange: null }] : [],
+      labels,
+      composeProject: project,
+      builtin: ["bridge", "host", "none"].includes(name),
+      ...extra,
+      ...(extra.labels ? { labels: { ...labels, ...extra.labels } } : {}),
+    },
+    options: driver === "bridge" ? { "com.docker.network.bridge.name": name === "bridge" ? "docker0" : `br-${id.slice(0, 12)}` } : {},
+  };
+}
+
+const predefinedNetworks = () => [
+  mockNetwork("bridge", "bridge", "172.17.0.0/16", 30),
+  mockNetwork("host", "host", null, 30),
+  mockNetwork("none", "null", null, 30),
+];
+
+const networkStore: Record<string, MockNetwork[]> = {};
+
+/** Gives `ct` the next free address of `n` (kept while stopped, shown while up). */
+function joinNetwork(id: string, ct: ContainerSummary, n: MockNetwork, ip?: string) {
+  const taken = new Set(
+    hosts[id].containers.flatMap((x) => x.networks.filter((l) => l.networkId === n.network.id).map((l) => l.ip)),
+  );
+  const c = n.network.pools[0]?.subnet ? parseCidr(n.network.pools[0].subnet) : null;
+  let addr = ip ?? null;
+  for (let k = 2n; !addr && c && k < 250n; k++) {
+    const a = ipv4ToString(c.ip.value + k);
+    if (!taken.has(a)) addr = a;
+  }
+  ct.networks.push({ name: n.network.name, networkId: n.network.id, ip: addr });
+}
+
+function networkStoreOf(id: string): MockNetwork[] {
+  if (networkStore[id]) return networkStore[id];
+  const store = predefinedNetworks();
+  networkStore[id] = store;
+  const byName = (name: string) => store.find((n) => n.network.name === name)!;
+  if (id === "prod-api-01") {
+    store.push(
+      mockNetwork("shop-api_default", "bridge", "172.20.0.0/16", 40, { composeProject: "shop-api" }),
+      mockNetwork("monitoring_default", "bridge", "172.21.0.0/16", 90, { composeProject: "monitoring" }),
+      mockNetwork("proxy", "bridge", "10.10.0.0/24", 100, { attachable: true, labels: { team: "platform" } }),
+      mockNetwork("backup-net", "bridge", "172.22.0.0/16", 60),
+      mockNetwork("legacy-net", "bridge", "10.99.0.0/24", 200, { internal: true }),
+      mockNetwork("ci-runner_default", "bridge", "172.23.0.0/16", 45, { composeProject: "ci-runner" }),
+    );
+    const attach: [string, string[]][] = [
+      ["shop-api-api-1", ["shop-api_default"]],
+      ["shop-api-worker-1", ["shop-api_default"]],
+      ["shop-api-redis-1", ["shop-api_default"]],
+      ["shop-api-nginx-1", ["shop-api_default", "proxy"]],
+      ["monitoring-prometheus-1", ["monitoring_default"]],
+      ["monitoring-grafana-1", ["monitoring_default", "proxy"]],
+      ["backup-nightly", ["backup-net"]],
+    ];
+    for (const [ct, nets] of attach) {
+      const target = hosts[id].containers.find((x) => x.name === ct);
+      if (target && target.networks.length === 0) for (const n of nets) joinNetwork(id, target, byName(n));
+    }
+  } else {
+    for (const ct of hosts[id]?.containers ?? []) if (ct.networks.length === 0) joinNetwork(id, ct, byName("bridge"));
+  }
+  return store;
+}
+
+/** The container list as the daemon shows it: addresses only while up. */
+function visibleContainers(id: string): ContainerSummary[] {
+  networkStoreOf(id);
+  return hosts[id].containers.map((ct) => ({
+    ...ct,
+    networks: ct.networks.map((l) => ({ ...l, ip: ACTIVE.has(ct.state) ? l.ip : null })),
+  }));
+}
+
+function findNetwork(id: string, ref: string): MockNetwork {
+  if (!isValidNetworkName(ref)) throw fail("docker", `invalid network name "${ref}"`);
+  const store = networkStoreOf(id);
+  const found =
+    store.find((n) => n.network.name === ref || n.network.id === ref) ??
+    store.find((n) => n.network.id.startsWith(ref));
+  if (!found) throw fail("dockerNotFound", `network ${ref} not found`);
+  return found;
+}
+
+function networkUsersOf(id: string, n: MockNetwork): ContainerSummary[] {
+  return hosts[id].containers.filter((ct) => ct.networks.some((l) => l.networkId === n.network.id));
+}
+
+function networkDetailOf(id: string, n: MockNetwork): NetworkDetail {
+  const prefix = n.network.pools[0]?.subnet?.split("/")[1] ?? "16";
+  const endpoints = networkUsersOf(id, n)
+    .filter((ct) => ACTIVE.has(ct.state))
+    .map((ct) => {
+      const ip = ct.networks.find((l) => l.networkId === n.network.id)?.ip ?? null;
+      return {
+        containerId: ct.id,
+        name: ct.name,
+        ipv4: ip ? `${ip}/${prefix}` : null,
+        ipv6: null,
+        mac: ip ? `02:42:${ip.split(".").map((o) => Number(o).toString(16).padStart(2, "0")).join(":")}` : null,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const detail = { ...n.network, labels: { ...n.network.labels }, ipamDriver: "default", options: { ...n.options }, endpoints };
+  return {
+    ...detail,
+    raw: JSON.stringify(
+      {
+        Name: n.network.name,
+        Id: n.network.id,
+        Created: new Date(n.network.created * 1000).toISOString(),
+        Scope: n.network.scope,
+        Driver: n.network.driver,
+        EnableIPv6: n.network.ipv6,
+        IPAM: { Driver: "default", Config: n.network.pools.map((p) => ({ Subnet: p.subnet, Gateway: p.gateway, IPRange: p.ipRange ?? undefined })) },
+        Internal: n.network.internal,
+        Attachable: n.network.attachable,
+        Options: n.options,
+        Labels: n.network.labels,
+        Note: "sample data",
+      },
+      null,
+      2,
+    ),
+  };
+}
+
+/** Same checks as `clean_network_spec` in src-tauri, then the daemon's. */
+function createNetwork(id: string, spec: NetworkCreate): NetworkDetail {
+  const name = spec.name.trim();
+  if (!isValidNetworkName(name)) throw fail("invalid", `invalid network name "${name}"`, { field: "name" });
+  const t = (s: string | null) => (s?.trim() ? s.trim() : null);
+  const subnet = t(spec.subnet);
+  const gateway = t(spec.gateway);
+  const ipRange = t(spec.ipRange);
+  const block = subnet ? parseCidr(subnet) : null;
+  if (subnet && (!block || !isBlockStart(block))) throw fail("invalid", `invalid subnet ${subnet}`, { field: "subnet" });
+  if (block?.ip.v6 && !spec.ipv6) throw fail("invalid", "an IPv6 subnet needs IPv6 turned on", { field: "subnet" });
+  if (!block && (gateway || ipRange))
+    throw fail("invalid", "set a subnet first", { field: gateway ? "gateway" : "ipRange" });
+  if (block && gateway) {
+    const g = parseIp(gateway);
+    if (!g || !cidrContains(block, g)) throw fail("invalid", `${gateway} is not inside ${subnet}`, { field: "gateway" });
+  }
+  if (block && ipRange) {
+    const r = parseCidr(ipRange);
+    if (!r || r.prefix < block.prefix || !cidrContains(block, r.ip))
+      throw fail("invalid", `${ipRange} is not a block inside the subnet`, { field: "ipRange" });
+  }
+  const store = networkStoreOf(id);
+  if (store.some((n) => n.network.name === name)) throw fail("dockerConflict", `network with name ${name} already exists`);
+  const driver = t(spec.driver) ?? "bridge";
+  if (driver === "overlay") throw fail("docker", "This node is not a swarm manager.");
+  if (!["bridge", "macvlan", "ipvlan"].includes(driver)) throw fail("dockerNotFound", `plugin "${driver}" not found`);
+  const taken = store.flatMap((n) => n.network.pools.map((p) => (p.subnet ? parseCidr(p.subnet) : null))).filter((c) => c != null);
+  const overlaps = (c: NonNullable<ReturnType<typeof parseCidr>>) =>
+    taken.some((x) => cidrContains({ ip: x.ip, prefix: Math.min(x.prefix, c.prefix) }, c.ip));
+  let pool = subnet;
+  if (block && overlaps(block)) throw fail("dockerForbidden", "Pool overlaps with other one on this address space");
+  for (let x = 24; !pool && x < 32; x++) {
+    const cand = `172.${x}.0.0/16`;
+    if (!overlaps(parseCidr(cand)!)) pool = cand;
+  }
+  const n = mockNetwork(name, driver, pool, 0, {
+    internal: spec.internal,
+    attachable: spec.attachable,
+    ipv6: spec.ipv6,
+    labels: { ...spec.labels },
+    id: fakeHex(`net-${name}-${Date.now()}`),
+  });
+  n.network.created = now();
+  if (gateway) n.network.pools[0].gateway = gateway;
+  if (ipRange) n.network.pools[0].ipRange = ipRange;
+  Object.assign(n.options, spec.options);
+  store.push(n);
+  return networkDetailOf(id, n);
+}
+
+function removeNetwork(id: string, ref: string) {
+  const n = findNetwork(id, ref);
+  if (["bridge", "host", "none"].includes(n.network.name))
+    throw fail("dockerForbidden", `${n.network.name} is a pre-defined network and cannot be removed`);
+  if (networkUsersOf(id, n).some((ct) => ACTIVE.has(ct.state)))
+    throw fail("dockerForbidden", `error while removing network: network ${n.network.name} id ${n.network.id} has active endpoints`);
+  networkStore[id] = networkStoreOf(id).filter((x) => x !== n);
+}
+
+function connectNetwork(id: string, ref: string, spec: NetworkConnect) {
+  const ctRef = spec.container.trim();
+  if (!ctRef) throw fail("invalid", "pick a container", { field: "container" });
+  const aliases = spec.aliases.map((a) => a.trim()).filter(Boolean);
+  if (aliases.some((a) => !isValidAlias(a))) throw fail("invalid", "invalid alias", { field: "aliases" });
+  const ip = spec.ipv4?.trim() || null;
+  const parsed = ip ? parseIp(ip) : null;
+  if (ip && (!parsed || parsed.v6)) throw fail("invalid", `invalid IPv4 address "${ip}"`, { field: "ipv4" });
+  const n = findNetwork(id, ref);
+  const ct = hosts[id].containers.find((x) => x.name === ctRef || x.id.startsWith(ctRef));
+  if (!ct) throw fail("dockerNotFound", `No such container: ${ctRef}`);
+  if (n.network.driver === "host" || n.network.driver === "null")
+    throw fail("docker", `container cannot be disconnected from host network or connected to ${n.network.name} network`);
+  if (ct.networks.some((l) => l.networkId === n.network.id))
+    throw fail("dockerForbidden", `endpoint with name ${ct.name} already exists in network ${n.network.name}`);
+  if (ip && parsed) {
+    const block = n.network.pools[0]?.subnet ? parseCidr(n.network.pools[0].subnet) : null;
+    if (!block || n.network.builtin)
+      throw fail("docker", "user specified IP address is supported only when connecting to networks with user configured subnets");
+    if (!cidrContains(block, parsed)) throw fail("docker", `no configured subnet contains IP address ${ip}`);
+    const used = networkUsersOf(id, n).flatMap((x) => x.networks.filter((l) => l.networkId === n.network.id).map((l) => l.ip));
+    if (used.includes(ip) || n.network.pools[0].gateway === ip) throw fail("dockerForbidden", `Address already in use: ${ip}`);
+  }
+  joinNetwork(id, ct, n, ip ?? undefined);
+}
+
+function disconnectNetwork(id: string, ref: string, ctRef: string) {
+  const n = findNetwork(id, ref);
+  const ct = hosts[id].containers.find((x) => x.name === ctRef || x.id.startsWith(ctRef));
+  if (!ct) throw fail("dockerNotFound", `No such container: ${ctRef}`);
+  if (!ct.networks.some((l) => l.networkId === n.network.id))
+    throw fail("dockerForbidden", `container ${ct.id} is not connected to network ${n.network.name}`);
+  ct.networks = ct.networks.filter((l) => l.networkId !== n.network.id);
+}
+
+/** Like the daemon: every user-made network no running container holds. */
+function pruneNetworks(id: string): NetworksRemoved {
+  const active = new Set(
+    hosts[id].containers.filter((ct) => ACTIVE.has(ct.state)).flatMap((ct) => ct.networks.map((l) => l.networkId)),
+  );
+  const deleted: string[] = [];
+  networkStore[id] = networkStoreOf(id).filter((n) => {
+    const gone = !n.network.builtin && !active.has(n.network.id);
+    if (gone) deleted.push(n.network.name);
+    return !gone;
+  });
+  return { deleted };
+}
+
 function volumeUsageOf(id: string): VolumeUsage[] {
   return volumeStoreOf(id).map((v) => ({
     name: v.volume.name,
@@ -756,7 +1036,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (!hosts[p.id] || connections[p.id]?.state !== "connected")
         throw fail("notConnected", `server ${id} is not connected`);
-      return groupByCompose([...hosts[p.id].containers]) as T;
+      return groupByCompose(visibleContainers(p.id)) as T;
     case "list_images":
     case "disk_usage":
     case "recent_events":
@@ -813,6 +1093,39 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           return pruneVolumes(p.id, args!.all as boolean) as T;
       }
     }
+    case "list_networks":
+    case "inspect_network":
+    case "create_network":
+    case "remove_network":
+    case "connect_network":
+    case "disconnect_network":
+    case "prune_networks": {
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (!hosts[p.id] || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
+      const ref = args?.network as string;
+      switch (cmd) {
+        case "list_networks":
+          return networkStoreOf(p.id)
+            .map((n) => ({ ...n.network, labels: { ...n.network.labels }, pools: n.network.pools.map((x) => ({ ...x })) }))
+            .sort((a, b) => a.name.localeCompare(b.name)) as T;
+        case "inspect_network":
+          return networkDetailOf(p.id, findNetwork(p.id, ref)) as T;
+        case "create_network":
+          return createNetwork(p.id, args!.spec as NetworkCreate) as T;
+        case "remove_network":
+          removeNetwork(p.id, ref);
+          return undefined as T;
+        case "connect_network":
+          connectNetwork(p.id, ref, args!.spec as NetworkConnect);
+          return undefined as T;
+        case "disconnect_network":
+          disconnectNetwork(p.id, ref, args!.container as string);
+          return undefined as T;
+        default:
+          return pruneNetworks(p.id) as T;
+      }
+    }
     case "container_action":
     case "remove_container":
     case "inspect_container":
@@ -826,7 +1139,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       const target = host.containers.find((x) => x.name === ref || x.id.startsWith(ref));
       if (!target) throw fail("dockerNotFound", `No such container: ${ref}`);
       if (cmd === "container_action") {
-        actOn(target, args!.action as ContainerAction);
+        const action = args!.action as ContainerAction;
+        const nets = networkStoreOf(p.id);
+        const gone = target.networks.find((l) => !nets.some((n) => n.network.id === l.networkId));
+        if ((action === "start" || action === "restart") && gone)
+          throw fail("dockerNotFound", `network ${gone.name} not found`);
+        actOn(target, action);
         host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
         return undefined as T;
       }
@@ -845,7 +1163,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
         return undefined as T;
       }
-      if (cmd === "inspect_container") return inspectOf(target) as T;
+      if (cmd === "inspect_container") return inspectOf(target, networkStoreOf(p.id)) as T;
       if (cmd === "container_logs") return logsOf(target, args!.query as LogsQuery) as T;
       return statsOf(target) as T;
     }
@@ -938,7 +1256,7 @@ function actOn(t: ContainerSummary, action: ContainerAction) {
   t.stats = next === "running" ? (t.stats ?? { cpuPercent: 0.5, memUsedBytes: 32 * MB, memLimitBytes: 1024 * MB }) : null;
 }
 
-function inspectOf(t: ContainerSummary): ContainerDetail {
+function inspectOf(t: ContainerSummary, nets: MockNetwork[]): ContainerDetail {
   const running = t.state === "running";
   const project = t.compose?.project ?? null;
   const labels: Record<string, string> = {};
@@ -985,15 +1303,16 @@ function inspectOf(t: ContainerSummary): ContainerDetail {
       })),
       { kind: "bind", name: null, source: `/srv/${project ?? t.name}/config`, destination: "/app/config", readOnly: true },
     ],
-    networks: [
-      {
-        name: project ? `${project}_default` : "bridge",
-        ip: running ? "172.20.0.4" : null,
-        gateway: "172.20.0.1",
+    networks: t.networks.map((l) => {
+      const n = nets.find((x) => x.network.id === l.networkId);
+      return {
+        name: l.name,
+        ip: ACTIVE.has(t.state) ? l.ip : null,
+        gateway: n?.network.pools[0]?.gateway ?? null,
         mac: null,
-        aliases: t.compose?.service ? [t.compose.service] : [],
-      },
-    ],
+        aliases: n?.network.composeProject && t.compose?.service ? [t.compose.service] : [],
+      };
+    }),
     compose: t.compose,
     memoryLimit: t.stats?.memLimitBytes ?? null,
     cpuLimit: 2,

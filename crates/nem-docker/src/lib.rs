@@ -12,6 +12,7 @@ pub mod container;
 pub mod http;
 pub mod image;
 pub mod mock;
+pub mod network;
 pub mod parse;
 pub mod volume;
 
@@ -21,8 +22,9 @@ use std::future::Future;
 
 use nem_core::{
     ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
-    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, PullResult, ServerInfo,
-    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerInfo, VolumeCreate,
+    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -151,6 +153,48 @@ pub trait DockerApi: Send + Sync {
         &self,
         all: bool,
     ) -> impl Future<Output = Result<VolumesRemoved, DockerError>> + Send;
+
+    /// `GET /networks`.
+    fn list_networks(
+        &self,
+    ) -> impl Future<Output = Result<Vec<NetworkSummary>, DockerError>> + Send;
+
+    /// `GET /networks/{id}`; `network` is an id or a name.
+    fn inspect_network(
+        &self,
+        network: &str,
+    ) -> impl Future<Output = Result<NetworkDetail, DockerError>> + Send;
+
+    /// `POST /networks/create`, then the new network inspected.
+    fn create_network(
+        &self,
+        spec: &NetworkCreate,
+    ) -> impl Future<Output = Result<NetworkDetail, DockerError>> + Send;
+
+    /// `DELETE /networks/{id}`. Refused (403) for `bridge`, `host`, `none`
+    /// and while a running container is attached. Stopped containers do not
+    /// hold it back: they fail to start afterwards.
+    fn remove_network(&self, network: &str)
+    -> impl Future<Output = Result<(), DockerError>> + Send;
+
+    /// `POST /networks/{id}/connect`. Works on stopped containers too.
+    fn connect_network(
+        &self,
+        network: &str,
+        spec: &NetworkConnect,
+    ) -> impl Future<Output = Result<(), DockerError>> + Send;
+
+    /// `POST /networks/{id}/disconnect`.
+    fn disconnect_network(
+        &self,
+        network: &str,
+        container: &str,
+        force: bool,
+    ) -> impl Future<Output = Result<(), DockerError>> + Send;
+
+    /// `POST /networks/prune`: every user-made network no running container
+    /// is attached to.
+    fn prune_networks(&self) -> impl Future<Output = Result<NetworksRemoved, DockerError>> + Send;
 }
 
 /// Most log lines one call returns, whatever the tail asked for.
@@ -185,6 +229,18 @@ pub fn check_volume_name(name: &str) -> Result<(), DockerError> {
         Err(DockerError::Api {
             status: 400,
             message: format!("invalid volume name {name:?}"),
+        })
+    }
+}
+
+/// Refuses network names or ids that could change the API path.
+pub fn check_network_ref(network: &str) -> Result<(), DockerError> {
+    if nem_core::is_valid_network_ref(network) {
+        Ok(())
+    } else {
+        Err(DockerError::Api {
+            status: 400,
+            message: format!("invalid network name {network:?}"),
         })
     }
 }

@@ -167,6 +167,16 @@ export interface ContainerSummary {
   stats: StatsSnapshot | null;
   /** Named and anonymous volumes it mounts. */
   volumes: VolumeMount[];
+  /** Networks it is attached to, running or not. */
+  networks: ContainerNetwork[];
+}
+
+export interface ContainerNetwork {
+  name: string;
+  /** Empty for a stopped container that joined after it stopped: match by name. */
+  networkId: string;
+  /** IPv4 address while it runs. */
+  ip: string | null;
 }
 
 export interface VolumeMount {
@@ -401,4 +411,71 @@ export interface VolumeCreate {
 export interface VolumesRemoved {
   deleted: string[];
   spaceReclaimed: number;
+}
+
+// ----- networks (crates/nem-core/src/network.rs) -----
+
+export interface IpamPool {
+  subnet: string | null;
+  gateway: string | null;
+  ipRange: string | null;
+}
+
+export interface NetworkSummary {
+  id: string;
+  name: string;
+  /** bridge, host, null, overlay, macvlan, ipvlan or a plugin. */
+  driver: string;
+  scope: string;
+  /** Unix seconds; 0 when unknown. */
+  created: number;
+  internal: boolean;
+  attachable: boolean;
+  ipv6: boolean;
+  pools: IpamPool[];
+  labels: Record<string, string>;
+  composeProject: string | null;
+  /** Made by Docker itself (bridge, host, none, ingress, docker_gwbridge). */
+  builtin: boolean;
+}
+
+export interface NetworkEndpoint {
+  containerId: string;
+  name: string;
+  /** CIDR form, 172.20.0.4/16. */
+  ipv4: string | null;
+  ipv6: string | null;
+  mac: string | null;
+}
+
+export interface NetworkDetail extends NetworkSummary {
+  ipamDriver: string;
+  options: Record<string, string>;
+  /** Running containers only. */
+  endpoints: NetworkEndpoint[];
+  raw: string;
+}
+
+export interface NetworkCreate {
+  name: string;
+  /** null: bridge. */
+  driver: string | null;
+  internal: boolean;
+  attachable: boolean;
+  ipv6: boolean;
+  subnet: string | null;
+  gateway: string | null;
+  ipRange: string | null;
+  labels: Record<string, string>;
+  options: Record<string, string>;
+}
+
+export interface NetworkConnect {
+  container: string;
+  aliases: string[];
+  ipv4: string | null;
+}
+
+export interface NetworksRemoved {
+  deleted: string[];
 }

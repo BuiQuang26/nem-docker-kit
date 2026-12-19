@@ -18,4 +18,8 @@ docker run --name backup-nightly alpine:3 sh -c 'echo "backup failed" >&2; exit 
 # A named volume no container uses any more.
 docker volume create old-data >/dev/null
 
+# A network nothing uses any more, with a subnet set by hand.
+docker network inspect old-net >/dev/null 2>&1 ||
+  docker network create --subnet 10.89.0.0/24 old-net >/dev/null
+
 docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'

@@ -15,6 +15,11 @@ import type {
   ImagesRemoved,
   LogLine,
   LogsQuery,
+  NetworkConnect,
+  NetworkCreate,
+  NetworkDetail,
+  NetworkSummary,
+  NetworksRemoved,
   ProbeReport,
   PullResult,
   SecretStatus,
@@ -76,6 +81,18 @@ export const api = {
     call<void>("remove_volume", { serverId, name }),
   pruneVolumes: (serverId: ServerId, all: boolean) =>
     call<VolumesRemoved>("prune_volumes", { serverId, all }),
+  listNetworks: (serverId: ServerId) => call<NetworkSummary[]>("list_networks", { serverId }),
+  inspectNetwork: (serverId: ServerId, network: string) =>
+    call<NetworkDetail>("inspect_network", { serverId, network }),
+  createNetwork: (serverId: ServerId, spec: NetworkCreate) =>
+    call<NetworkDetail>("create_network", { serverId, spec }),
+  removeNetwork: (serverId: ServerId, network: string) =>
+    call<void>("remove_network", { serverId, network }),
+  connectNetwork: (serverId: ServerId, network: string, spec: NetworkConnect) =>
+    call<void>("connect_network", { serverId, network, spec }),
+  disconnectNetwork: (serverId: ServerId, network: string, container: string, force: boolean) =>
+    call<void>("disconnect_network", { serverId, network, container, force }),
+  pruneNetworks: (serverId: ServerId) => call<NetworksRemoved>("prune_networks", { serverId }),
   connectServer: (serverId: ServerId) => call<ServerOverview>("connect_server", { serverId }),
   disconnectServer: (serverId: ServerId) => call<void>("disconnect_server", { serverId }),
   testConnection: (input: ServerInput) => call<ProbeReport>("test_connection", { input }),

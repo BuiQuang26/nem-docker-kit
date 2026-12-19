@@ -73,6 +73,7 @@ mod tests {
             }),
             stats: None,
             volumes: vec![],
+            networks: vec![],
         }
     }
 

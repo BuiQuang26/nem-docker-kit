@@ -3,8 +3,9 @@
 use nem_core::{
     ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerStats, DiskUsage,
     DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    PullResult, ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary,
-    VolumeUsage, VolumesRemoved, group_by_compose, is_valid_volume_name,
+    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
+    ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage,
+    VolumesRemoved, group_by_compose, is_valid_volume_name,
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
@@ -264,6 +265,83 @@ pub async fn prune_volumes(
     all: bool,
 ) -> Result<VolumesRemoved, CommandError> {
     prune_volumes_impl(&state, &server_id, all).await
+}
+
+#[tauri::command]
+pub async fn list_networks(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<Vec<NetworkSummary>, CommandError> {
+    list_networks_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn inspect_network(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    network: String,
+) -> Result<NetworkDetail, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .inspect_network(&network)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn create_network(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    spec: NetworkCreate,
+) -> Result<NetworkDetail, CommandError> {
+    create_network_impl(&state, &server_id, spec).await
+}
+
+#[tauri::command]
+pub async fn remove_network(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    network: String,
+) -> Result<(), CommandError> {
+    remove_network_impl(&state, &server_id, &network).await
+}
+
+#[tauri::command]
+pub async fn connect_network(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    network: String,
+    spec: NetworkConnect,
+) -> Result<(), CommandError> {
+    connect_network_impl(&state, &server_id, &network, spec).await
+}
+
+#[tauri::command]
+pub async fn disconnect_network(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    network: String,
+    container: String,
+    force: bool,
+) -> Result<(), CommandError> {
+    state.profile(&server_id)?;
+    tracing::info!(server = %server_id, network, container, force, "disconnect network");
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .disconnect_network(&network, &container, force)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn prune_networks(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<NetworksRemoved, CommandError> {
+    state.profile(&server_id)?;
+    tracing::info!(server = %server_id, "prune networks");
+    Ok(state.backend(&server_id).await?.prune_networks().await?)
 }
 
 #[tauri::command]
@@ -545,6 +623,187 @@ async fn prune_volumes_impl(
     Ok(state.backend(id).await?.prune_volumes(all).await?)
 }
 
+async fn list_networks_impl(
+    state: &AppState,
+    id: &ServerId,
+) -> Result<Vec<NetworkSummary>, CommandError> {
+    state.profile(id)?;
+    let mut networks = state.backend(id).await?.list_networks().await?;
+    networks.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(networks)
+}
+
+fn trimmed(s: Option<String>) -> Option<String> {
+    s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn clean_map(
+    m: std::collections::BTreeMap<String, String>,
+    field: &'static str,
+) -> Result<std::collections::BTreeMap<String, String>, CommandError> {
+    m.into_iter()
+        .map(|(k, v)| {
+            let k = k.trim().to_owned();
+            if k.is_empty() {
+                Err(CommandError::invalid(field, "empty key"))
+            } else {
+                Ok((k, v.trim().to_owned()))
+            }
+        })
+        .collect()
+}
+
+/// Checks the form before the daemon sees it, so mistakes come back on the
+/// right field: subnet, gateway and range must agree with each other.
+fn clean_network_spec(spec: NetworkCreate) -> Result<NetworkCreate, CommandError> {
+    use nem_core::network::{cidr_contains, is_block_start};
+    let name = spec.name.trim().to_owned();
+    if !nem_core::is_valid_network_ref(&name) {
+        return Err(CommandError::invalid(
+            "name",
+            format!("invalid network name {name:?}"),
+        ));
+    }
+    let driver = trimmed(spec.driver);
+    if driver
+        .as_deref()
+        .is_some_and(|d| d.chars().any(char::is_whitespace))
+    {
+        return Err(CommandError::invalid("driver", "invalid driver name"));
+    }
+    let subnet = trimmed(spec.subnet);
+    let gateway = trimmed(spec.gateway);
+    let ip_range = trimmed(spec.ip_range);
+    let block = match &subnet {
+        Some(s) => {
+            let (addr, prefix) = nem_core::parse_cidr(s)
+                .ok_or_else(|| CommandError::invalid("subnet", format!("invalid subnet {s:?}")))?;
+            if !is_block_start(addr, prefix) {
+                return Err(CommandError::invalid(
+                    "subnet",
+                    format!("{s} is an address inside a subnet, not a subnet"),
+                ));
+            }
+            if addr.is_ipv6() && !spec.ipv6 {
+                return Err(CommandError::invalid(
+                    "subnet",
+                    "an IPv6 subnet needs IPv6 turned on",
+                ));
+            }
+            Some((addr, prefix))
+        }
+        None if gateway.is_some() || ip_range.is_some() => {
+            let field = if gateway.is_some() {
+                "gateway"
+            } else {
+                "ipRange"
+            };
+            return Err(CommandError::invalid(field, "set a subnet first"));
+        }
+        None => None,
+    };
+    if let (Some(g), Some((net, prefix))) = (&gateway, block) {
+        let ip: std::net::IpAddr = g
+            .parse()
+            .map_err(|_| CommandError::invalid("gateway", format!("invalid address {g:?}")))?;
+        if !cidr_contains(net, prefix, ip) {
+            return Err(CommandError::invalid(
+                "gateway",
+                format!(
+                    "{g} is not inside {}",
+                    subnet.as_deref().unwrap_or_default()
+                ),
+            ));
+        }
+    }
+    if let (Some(r), Some((net, prefix))) = (&ip_range, block) {
+        let inside = nem_core::parse_cidr(r)
+            .is_some_and(|(a, p)| p >= prefix && cidr_contains(net, prefix, a));
+        if !inside {
+            return Err(CommandError::invalid(
+                "ipRange",
+                format!("{r} is not a block inside the subnet"),
+            ));
+        }
+    }
+    Ok(NetworkCreate {
+        name,
+        driver,
+        subnet,
+        gateway,
+        ip_range,
+        labels: clean_map(spec.labels, "labels")?,
+        options: clean_map(spec.options, "options")?,
+        ..spec
+    })
+}
+
+async fn create_network_impl(
+    state: &AppState,
+    id: &ServerId,
+    spec: NetworkCreate,
+) -> Result<NetworkDetail, CommandError> {
+    state.profile(id)?;
+    let spec = clean_network_spec(spec)?;
+    tracing::info!(server = %id, name = spec.name, driver = ?spec.driver, subnet = ?spec.subnet, "create network");
+    Ok(state.backend(id).await?.create_network(&spec).await?)
+}
+
+async fn remove_network_impl(
+    state: &AppState,
+    id: &ServerId,
+    network: &str,
+) -> Result<(), CommandError> {
+    state.profile(id)?;
+    tracing::info!(server = %id, network, "remove network");
+    Ok(state.backend(id).await?.remove_network(network).await?)
+}
+
+async fn connect_network_impl(
+    state: &AppState,
+    id: &ServerId,
+    network: &str,
+    spec: NetworkConnect,
+) -> Result<(), CommandError> {
+    state.profile(id)?;
+    let container = spec.container.trim().to_owned();
+    if !nem_core::is_valid_container_ref(&container) {
+        return Err(CommandError::invalid("container", "pick a container"));
+    }
+    let aliases: Vec<String> = spec
+        .aliases
+        .iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .collect();
+    if let Some(bad) = aliases.iter().find(|a| !nem_core::is_valid_alias(a)) {
+        return Err(CommandError::invalid(
+            "aliases",
+            format!("invalid alias {bad:?}"),
+        ));
+    }
+    let ipv4 = trimmed(spec.ipv4);
+    if let Some(ip) = &ipv4 {
+        if nem_core::network::parse_ipv4(ip).is_none() {
+            return Err(CommandError::invalid(
+                "ipv4",
+                format!("invalid IPv4 address {ip:?}"),
+            ));
+        }
+    }
+    tracing::info!(server = %id, network, container, "connect network");
+    let spec = NetworkConnect {
+        container,
+        aliases,
+        ipv4,
+    };
+    Ok(state
+        .backend(id)
+        .await?
+        .connect_network(network, &spec)
+        .await?)
+}
+
 async fn disk_usage_impl(state: &AppState, id: &ServerId) -> Result<DiskUsage, CommandError> {
     state.profile(id)?;
     Ok(state.backend(id).await?.disk_usage().await?)
@@ -749,6 +1008,119 @@ mod tests {
         assert_eq!(pruned.deleted.len(), 2);
         let after = list_volumes_impl(&state, &id).await.unwrap();
         assert_eq!(after.len(), vols.len() - 2);
+    }
+
+    #[tokio::test]
+    async fn network_commands_on_a_demo_server() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        let nets = list_networks_impl(&state, &id).await.unwrap();
+        assert!(nets.windows(2).all(|w| w[0].name <= w[1].name), "by name");
+
+        let err = remove_network_impl(&state, &id, "bridge")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerForbidden");
+        let err = remove_network_impl(&state, &id, "nope").await.unwrap_err();
+        assert_eq!(err.code, "dockerNotFound");
+
+        // Form mistakes come back on the field they are about.
+        let field_of = |spec: NetworkCreate| clean_network_spec(spec).unwrap_err().field;
+        let base = NetworkCreate {
+            name: "  backend ".into(),
+            ..Default::default()
+        };
+        let with = |s: &str, g: Option<&str>, r: Option<&str>| NetworkCreate {
+            subnet: Some(s.into()),
+            gateway: g.map(Into::into),
+            ip_range: r.map(Into::into),
+            ..base.clone()
+        };
+        let named = NetworkCreate {
+            name: "a b".into(),
+            ..Default::default()
+        };
+        assert_eq!(field_of(named), Some("name"));
+        assert_eq!(field_of(with("10.89.0.5/24", None, None)), Some("subnet"));
+        assert_eq!(field_of(with("10.89.0.0/33", None, None)), Some("subnet"));
+        assert_eq!(field_of(with("fd00::/64", None, None)), Some("subnet"));
+        let gw = with("10.89.0.0/24", Some("10.90.0.1"), None);
+        assert_eq!(field_of(gw), Some("gateway"));
+        let range = with("10.89.0.0/24", None, Some("10.89.0.0/16"));
+        assert_eq!(field_of(range), Some("ipRange"));
+        let no_subnet = NetworkCreate {
+            gateway: Some("10.0.0.1".into()),
+            ..base.clone()
+        };
+        assert_eq!(field_of(no_subnet), Some("gateway"));
+
+        let made = create_network_impl(
+            &state,
+            &id,
+            with(
+                "10.89.0.0/24",
+                Some("10.89.0.254"),
+                Some(" 10.89.0.128/25 "),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.network.name, "backend");
+        assert_eq!(
+            made.network.pools[0].gateway.as_deref(),
+            Some("10.89.0.254")
+        );
+        assert_eq!(
+            made.network.pools[0].ip_range.as_deref(),
+            Some("10.89.0.128/25")
+        );
+        let err = create_network_impl(&state, &id, base.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerConflict");
+
+        let join = |container: &str, aliases: &[&str], ip: Option<&str>| NetworkConnect {
+            container: container.into(),
+            aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
+            ipv4: ip.map(Into::into),
+        };
+        let err = connect_network_impl(&state, &id, "backend", join("", &[], None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.field, Some("container"));
+        let err = connect_network_impl(
+            &state,
+            &id,
+            "backend",
+            join("shop-api-api-1", &["a b"], None),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.field, Some("aliases"));
+        let err = connect_network_impl(
+            &state,
+            &id,
+            "backend",
+            join("shop-api-api-1", &[], Some("10.89.0")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.field, Some("ipv4"));
+        connect_network_impl(
+            &state,
+            &id,
+            "backend",
+            join("shop-api-api-1", &[" api ", ""], None),
+        )
+        .await
+        .unwrap();
+        let err = remove_network_impl(&state, &id, "backend")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code, "dockerForbidden",
+            "a running container is attached"
+        );
     }
 
     #[tokio::test]
@@ -1124,6 +1496,135 @@ mod tests {
         let after = list_volumes_impl(&state, &id).await.unwrap();
         assert!(after.iter().any(|v| v.name == "old-data"));
         assert!(after.iter().any(|v| v.name == anon.name), "in use");
+    }
+
+    /// Networks on the test host: the seed's compose networks, create with
+    /// a fixed subnet, connect a stopped and a running container, the
+    /// daemon's refusals, then prune.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn network_calls_against_local_test_server() {
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+        let backend = state.backend(&id).await.unwrap();
+        let name = "nem-test-net";
+        for c in ["backup-nightly", "shop-api-worker-1"] {
+            let _ = backend.disconnect_network(name, c, true).await;
+        }
+        let _ = backend.remove_network(name).await;
+
+        let nets = list_networks_impl(&state, &id).await.unwrap();
+        let find = |n: &str| nets.iter().find(|x| x.name == n).unwrap().clone();
+        assert!(find("bridge").builtin);
+        let internal = find("shop-api_backend");
+        assert!(internal.internal);
+        assert_eq!(internal.compose_project.as_deref(), Some("shop-api"));
+        let old = find("old-net");
+        assert_eq!(old.pools[0].subnet.as_deref(), Some("10.89.0.0/24"));
+        assert!(old.created > 0);
+
+        let containers = backend.list_containers(true).await.unwrap();
+        let cache = containers
+            .iter()
+            .find(|c| c.name == "shop-api-cache-1")
+            .unwrap();
+        assert_eq!(cache.networks.len(), 2);
+        assert!(
+            cache
+                .networks
+                .iter()
+                .all(|n| n.ip.is_some() && !n.network_id.is_empty())
+        );
+        let d = backend.inspect_network(&internal.id).await.unwrap();
+        let names: Vec<&str> = d.endpoints.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["shop-api-cache-1", "shop-api-worker-1"]);
+        assert!(d.endpoints[0].ipv4.as_deref().unwrap().contains('/'));
+
+        let mut spec = NetworkCreate {
+            name: name.into(),
+            subnet: Some("10.90.0.0/24".into()),
+            gateway: Some("10.90.0.1".into()),
+            ..Default::default()
+        };
+        spec.labels.insert("nem.test".into(), "yes".into());
+        let made = create_network_impl(&state, &id, spec.clone())
+            .await
+            .unwrap();
+        assert_eq!(made.network.driver, "bridge");
+        assert_eq!(made.network.labels["nem.test"], "yes");
+        assert_eq!(made.network.pools[0].gateway.as_deref(), Some("10.90.0.1"));
+        assert_eq!(made.ipam_driver, "default");
+        let err = create_network_impl(&state, &id, spec).await.unwrap_err();
+        assert_eq!(err.code, "dockerConflict", "{}", err.message);
+
+        // A stopped container can join; it gets its address when it starts.
+        let join = |container: &str, ip: Option<&str>| NetworkConnect {
+            container: container.into(),
+            aliases: vec!["nem-alias".into()],
+            ipv4: ip.map(Into::into),
+        };
+        connect_network_impl(
+            &state,
+            &id,
+            name,
+            join("backup-nightly", Some("10.90.0.20")),
+        )
+        .await
+        .unwrap();
+        connect_network_impl(&state, &id, name, join("shop-api-worker-1", None))
+            .await
+            .unwrap();
+        let containers = backend.list_containers(true).await.unwrap();
+        let backup = containers
+            .iter()
+            .find(|c| c.name == "backup-nightly")
+            .unwrap();
+        // Joined while stopped: no endpoint yet, so the daemon gives no id.
+        let link = backup.networks.iter().find(|n| n.name == name).unwrap();
+        assert!(link.network_id.is_empty() || link.network_id == made.network.id);
+        let d = backend.inspect_network(name).await.unwrap();
+        assert_eq!(
+            d.endpoints.len(),
+            1,
+            "only running containers have endpoints"
+        );
+        assert!(
+            d.endpoints[0]
+                .ipv4
+                .as_deref()
+                .unwrap()
+                .starts_with("10.90.0.")
+        );
+
+        let err = remove_network_impl(&state, &id, name).await.unwrap_err();
+        assert_eq!(err.code, "dockerForbidden", "{}", err.message);
+        let err = remove_network_impl(&state, &id, "bridge")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerForbidden", "{}", err.message);
+
+        backend
+            .disconnect_network(name, "shop-api-worker-1", false)
+            .await
+            .unwrap();
+        backend
+            .disconnect_network(name, "backup-nightly", false)
+            .await
+            .unwrap();
+        remove_network_impl(&state, &id, &made.network.id)
+            .await
+            .unwrap();
+        let err = backend.inspect_network(name).await.unwrap_err();
+        assert!(matches!(err, DockerError::Api { status: 404, .. }));
+
+        let pruned = backend.prune_networks().await.unwrap();
+        assert!(pruned.deleted.contains(&"old-net".to_owned()), "{pruned:?}");
+        let after = list_networks_impl(&state, &id).await.unwrap();
+        assert!(after.iter().any(|n| n.name == "shop-api_backend"), "in use");
     }
 
     /// The Add server flow against the test host: probe → save → refused

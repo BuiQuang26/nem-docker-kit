@@ -10,9 +10,15 @@ services:
     image: redis:alpine
     volumes:
       - redis-data:/data
+    networks: [default, backend]
   worker:
     image: alpine:3
+    networks: [backend]
     command: ["sh", "-c", "while true; do echo \"$$(date) tick\"; sleep 2; done"]
 
 volumes:
   redis-data: {}
+
+networks:
+  backend:
+    internal: true # no route out

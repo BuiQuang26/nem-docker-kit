@@ -1947,3 +1947,38 @@ select {
 .advanced .field {
   margin-bottom: 10px;
 }
+
+/* ----- networks ----- */
+fieldset.ipam {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 14px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+}
+fieldset.ipam legend {
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.advanced .checks-col {
+  margin-bottom: 10px;
+}
+.subnets {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* Short tables inside detail pages: fit the pane instead of scrolling. */
+.t.t-fit {
+  min-width: 560px;
+}

@@ -9,12 +9,14 @@ pub mod container;
 pub mod detail;
 pub mod host;
 pub mod image;
+pub mod network;
 pub mod server;
 pub mod volume;
 
 pub use compose::{ContainerGroup, group_by_compose};
 pub use container::{
-    ComposeRef, ContainerState, ContainerSummary, PortMapping, StatsSnapshot, VolumeMount,
+    ComposeRef, ContainerNetwork, ContainerState, ContainerSummary, PortMapping, StatsSnapshot,
+    VolumeMount,
 };
 pub use detail::{
     ContainerAction, ContainerDetail, ContainerStats, LogLine, LogStream, LogsQuery, MountInfo,
@@ -23,6 +25,11 @@ pub use detail::{
 pub use host::{DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageSummary};
 pub use image::{
     ImageDetail, ImageLayer, ImagesRemoved, PullResult, is_valid_image_ref, with_default_tag,
+};
+pub use network::{
+    IpamPool, NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint, NetworkFields,
+    NetworkSummary, NetworksRemoved, is_predefined_network, is_valid_alias, is_valid_network_ref,
+    parse_cidr,
 };
 pub use server::{
     ActiveTransport, AuthMethod, ConnectionState, ServerId, ServerInfo, ServerProfile,

@@ -14,6 +14,8 @@ import { ContainerDetailView } from "./components/ContainerDetail";
 import { ContainersView } from "./components/ContainersView";
 import { ImageDetailView } from "./components/ImageDetail";
 import { ImagesView } from "./components/ImagesView";
+import { NetworkDetailView } from "./components/NetworkDetail";
+import { NetworksView } from "./components/NetworksView";
 import { OverviewView } from "./components/OverviewView";
 import { ResourceTabs, type Tab } from "./components/ResourceTabs";
 import { ServerDialog } from "./components/ServerDialog";
@@ -35,11 +37,14 @@ export function App() {
   const [openImage, setOpenImage] = useState<string | null>(null);
   /** Volume opened from the Volumes list (by name). */
   const [openVolume, setOpenVolume] = useState<string | null>(null);
+  /** Network opened from the Networks list (id, or name from a container). */
+  const [openNetwork, setOpenNetwork] = useState<string | null>(null);
   const setTab = (next: Tab) => {
     setTabState(next);
     setOpenContainer(null);
     setOpenImage(null);
     setOpenVolume(null);
+    setOpenNetwork(null);
   };
   const showContainer = (id: string) => {
     setTab("containers");
@@ -48,6 +53,10 @@ export function App() {
   const showVolume = (name: string) => {
     setTab("volumes");
     setOpenVolume(name);
+  };
+  const showNetwork = (ref: string) => {
+    setTab("networks");
+    setOpenNetwork(ref);
   };
   const [dialog, setDialog] = useState<DialogState>(null);
 
@@ -87,6 +96,12 @@ export function App() {
     enabled: serverId != null && connected,
     refetchInterval: 60_000,
   });
+  const networks = useQuery({
+    queryKey: ["networks", serverId],
+    queryFn: () => api.listNetworks(serverId!),
+    enabled: serverId != null && connected,
+    refetchInterval: 60_000,
+  });
 
   const refreshAll = () => queryClient.invalidateQueries();
   const connect = useMutation({
@@ -110,6 +125,7 @@ export function App() {
     setOpenContainer(null);
     setOpenImage(null);
     setOpenVolume(null);
+    setOpenNetwork(null);
     connect.reset();
     trustAndConnect.reset();
   };
@@ -134,7 +150,7 @@ export function App() {
   const info = overview.data?.info;
   const stacks = groups.data?.filter((g) => g.project != null).length;
   const counts = info
-    ? { containers: info.containersTotal, images: info.images, volumes: volumes.data?.length, compose: stacks }
+    ? { containers: info.containersTotal, images: info.images, volumes: volumes.data?.length, networks: networks.data?.length, compose: stacks }
     : {};
   const groupNames = [...new Set((servers.data ?? []).map((s) => s.profile.group))];
 
@@ -234,6 +250,27 @@ export function App() {
                 onOpen={setOpenVolume}
               />
             )
+          ) : tab === "networks" && overview.data ? (
+            openNetwork ? (
+              <NetworkDetailView
+                key={openNetwork}
+                serverId={overview.data.profile.id}
+                serverName={overview.data.profile.name}
+                production={overview.data.profile.production}
+                network={openNetwork}
+                containers={groups.data?.flatMap((g) => g.containers)}
+                onBack={() => setOpenNetwork(null)}
+                onOpenContainer={showContainer}
+              />
+            ) : (
+              <NetworksView
+                key={overview.data.profile.id}
+                serverId={overview.data.profile.id}
+                production={overview.data.profile.production}
+                containers={groups.data?.flatMap((g) => g.containers)}
+                onOpen={setOpenNetwork}
+              />
+            )
           ) : tab !== "containers" ? (
             <div className="empty">
               <h2>{t("comingSoon.title")}</h2>
@@ -250,6 +287,7 @@ export function App() {
               containerId={openContainer}
               onBack={() => setOpenContainer(null)}
               onOpenVolume={showVolume}
+              onOpenNetwork={showNetwork}
             />
           ) : groups.data && overview.data ? (
             <ContainersView

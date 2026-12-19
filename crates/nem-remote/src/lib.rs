@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 use nem_core::{
     ActiveTransport, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
     DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    PullResult, ServerInfo, ServerProfile, TransportPreference, VolumeCreate, VolumeDetail,
-    VolumeSummary, VolumeUsage, VolumesRemoved,
+    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
+    ServerInfo, ServerProfile, TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary,
+    VolumeUsage, VolumesRemoved,
 };
 use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
 use tokio::sync::{Mutex, OnceCell};
@@ -248,6 +249,45 @@ impl DockerApi for RemoteHost {
 
     async fn prune_volumes(&self, all: bool) -> Result<VolumesRemoved, DockerError> {
         self.docker.prune_volumes(all).await
+    }
+
+    async fn list_networks(&self) -> Result<Vec<NetworkSummary>, DockerError> {
+        self.docker.list_networks().await
+    }
+
+    async fn inspect_network(&self, network: &str) -> Result<NetworkDetail, DockerError> {
+        self.docker.inspect_network(network).await
+    }
+
+    async fn create_network(&self, spec: &NetworkCreate) -> Result<NetworkDetail, DockerError> {
+        self.docker.create_network(spec).await
+    }
+
+    async fn remove_network(&self, network: &str) -> Result<(), DockerError> {
+        self.docker.remove_network(network).await
+    }
+
+    async fn connect_network(
+        &self,
+        network: &str,
+        spec: &NetworkConnect,
+    ) -> Result<(), DockerError> {
+        self.docker.connect_network(network, spec).await
+    }
+
+    async fn disconnect_network(
+        &self,
+        network: &str,
+        container: &str,
+        force: bool,
+    ) -> Result<(), DockerError> {
+        self.docker
+            .disconnect_network(network, container, force)
+            .await
+    }
+
+    async fn prune_networks(&self) -> Result<NetworksRemoved, DockerError> {
+        self.docker.prune_networks().await
     }
 }
 

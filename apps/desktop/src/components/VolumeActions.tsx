@@ -207,7 +207,7 @@ export function useVolumeActions({
   };
 }
 
-function useModal() {
+export function useModal() {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dlg = ref.current;

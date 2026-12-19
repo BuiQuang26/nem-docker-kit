@@ -21,6 +21,7 @@ interface Props {
   containerId: string;
   onBack: () => void;
   onOpenVolume?: (name: string) => void;
+  onOpenNetwork?: (name: string) => void;
 }
 
 export function ContainerDetailView({
@@ -30,6 +31,7 @@ export function ContainerDetailView({
   containerId,
   onBack,
   onOpenVolume,
+  onOpenNetwork,
 }: Props) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
@@ -187,7 +189,7 @@ export function ContainerDetailView({
         {tab === "stats" && <StatsTab detail={d} points={stats.points} latest={stats.latest} running={running} error={stats.error} />}
         {tab === "inspect" && <InspectTab detail={d} />}
         {tab === "env" && <EnvTab env={d.env} />}
-        {tab === "mounts" && <MountsTab detail={d} onOpenVolume={onOpenVolume} />}
+        {tab === "mounts" && <MountsTab detail={d} onOpenVolume={onOpenVolume} onOpenNetwork={onOpenNetwork} />}
         {SOON.includes(tab) && (
           <div className="empty">
             <h2>{t("comingSoon.title")}</h2>
@@ -452,9 +454,11 @@ export function EnvTab({ env }: { env: string[] }) {
 function MountsTab({
   detail: d,
   onOpenVolume,
+  onOpenNetwork,
 }: {
   detail: ContainerDetail;
   onOpenVolume?: (name: string) => void;
+  onOpenNetwork?: (name: string) => void;
 }) {
   const { t } = useTranslation();
   const labels = Object.entries(d.labels);
@@ -513,7 +517,15 @@ function MountsTab({
             <tbody>
               {d.networks.map((n) => (
                 <tr key={n.name}>
-                  <th scope="row" className="mono">{n.name}</th>
+                  <th scope="row" className="mono">
+                    {onOpenNetwork ? (
+                      <button type="button" className="row-link" onClick={() => onOpenNetwork(n.name)}>
+                        {n.name}
+                      </button>
+                    ) : (
+                      n.name
+                    )}
+                  </th>
                   <td className="mono">{n.ip ?? "—"}</td>
                   <td className="mono">{n.gateway ?? "—"}</td>
                   <td className="mono">{n.aliases.length ? n.aliases.join(", ") : "—"}</td>

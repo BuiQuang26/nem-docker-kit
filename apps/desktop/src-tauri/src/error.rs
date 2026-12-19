@@ -77,6 +77,10 @@ impl From<nem_docker::DockerError> for CommandError {
                 status: 409,
                 message,
             } => Self::new("dockerConflict", message.clone()),
+            D::Api {
+                status: 403,
+                message,
+            } => Self::new("dockerForbidden", message.clone()),
             _ => Self::new("docker", e.to_string()),
         }
     }

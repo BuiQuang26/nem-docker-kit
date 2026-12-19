@@ -6,15 +6,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nem_core::{
-    ComposeRef, ContainerAction, ContainerDetail, ContainerState, ContainerStats, ContainerSummary,
-    DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageDetail, ImageLayer, ImageSummary,
-    ImagesRemoved, LogLine, LogStream, LogsQuery, NetworkAttachment, PortMapping, PullResult,
-    ServerInfo, StatsSnapshot, VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary, VolumeUsage,
+    ComposeRef, ContainerAction, ContainerDetail, ContainerNetwork, ContainerState, ContainerStats,
+    ContainerSummary, DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageDetail,
+    ImageLayer, ImageSummary, ImagesRemoved, IpamPool, LogLine, LogStream, LogsQuery,
+    NetworkAttachment, NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint,
+    NetworkFields, NetworkSummary, NetworksRemoved, PortMapping, PullResult, ServerInfo,
+    StatsSnapshot, VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary, VolumeUsage,
     VolumesRemoved,
 };
 
 use crate::{
-    DockerApi, DockerError, MAX_LOG_LINES, check_container_ref, check_image_ref, check_volume_name,
+    DockerApi, DockerError, MAX_LOG_LINES, check_container_ref, check_image_ref, check_network_ref,
+    check_volume_name,
 };
 
 const MB: u64 = 1024 * 1024;
@@ -29,6 +32,7 @@ pub struct MockDocker {
     containers: Arc<Mutex<Vec<ContainerSummary>>>,
     images: Arc<Mutex<Vec<ImageSummary>>>,
     volumes: Arc<Mutex<Vec<MockVolume>>>,
+    networks: Arc<Mutex<Vec<MockNetwork>>>,
     disk: DiskUsage,
     events: Vec<DockerEvent>,
     host: HostStats,
@@ -54,6 +58,7 @@ impl MockDocker {
             containers: Arc::new(Mutex::new(containers)),
             images: Arc::new(Mutex::new(images)),
             volumes: Arc::new(Mutex::new(Vec::new())),
+            networks: Arc::new(Mutex::new(MockNetwork::predefined())),
             disk: DiskUsage::default(),
             events: Vec::new(),
         }
@@ -106,6 +111,7 @@ impl MockDocker {
                     mem_limit_bytes: limit * MB,
                 }),
                 volumes: Vec::new(),
+                networks: Vec::new(),
             }
         };
 
@@ -252,6 +258,51 @@ impl MockDocker {
             MockVolume::anonymous(&anon("build-2"), 4 * MB, 25 * DAY),
         ];
 
+        // Networks: compose defaults, a shared proxy network, one only a
+        // stopped container uses, and two nothing uses.
+        let mut networks = MockNetwork::predefined();
+        networks.extend([
+            MockNetwork::new(
+                "shop-api_default",
+                "172.20.0.0/16",
+                Some("shop-api"),
+                40 * DAY,
+            ),
+            MockNetwork::new(
+                "monitoring_default",
+                "172.21.0.0/16",
+                Some("monitoring"),
+                90 * DAY,
+            ),
+            MockNetwork::new("proxy", "10.10.0.0/24", None, 100 * DAY)
+                .attachable()
+                .label("team", "platform"),
+            MockNetwork::new("backup-net", "172.22.0.0/16", None, 60 * DAY),
+            MockNetwork::new("legacy-net", "10.99.0.0/24", None, 200 * DAY).internal(),
+            MockNetwork::new(
+                "ci-runner_default",
+                "172.23.0.0/16",
+                Some("ci-runner"),
+                45 * DAY,
+            ),
+        ]);
+        let attach: &[(&str, &[&str])] = &[
+            ("shop-api-api-1", &["shop-api_default"]),
+            ("shop-api-worker-1", &["shop-api_default"]),
+            ("shop-api-redis-1", &["shop-api_default"]),
+            ("shop-api-nginx-1", &["shop-api_default", "proxy"]),
+            ("monitoring-prometheus-1", &["monitoring_default"]),
+            ("monitoring-grafana-1", &["monitoring_default", "proxy"]),
+            ("backup-nightly", &["backup-net"]),
+        ];
+        for (name, nets) in attach {
+            for net in *nets {
+                let n = networks.iter().find(|n| n.network.name == *net).unwrap();
+                let c = containers.iter_mut().find(|c| c.name == *name).unwrap();
+                attach_to(c, n, &[]);
+            }
+        }
+
         let info = ServerInfo {
             docker_version: "27.3.1".into(),
             api_version: "1.47".into(),
@@ -289,6 +340,7 @@ impl MockDocker {
         let mut host = Self::new(info, containers);
         *host.image_list() = images;
         *host.volume_list() = volumes;
+        *host.network_list() = networks;
         host.disk = DiskUsage {
             images: DiskPart {
                 count: 18,
@@ -374,6 +426,7 @@ impl MockDocker {
                 destination: "/usr/share/nginx/html".into(),
                 read_only: true,
             }],
+            networks: Vec::new(),
         }];
         let info = ServerInfo {
             docker_version: "26.1.4".into(),
@@ -387,6 +440,9 @@ impl MockDocker {
             mem_total: 4 * GB,
             docker_root_dir: "/var/lib/docker".into(),
         };
+        let mut containers = containers;
+        let bridge = MockNetwork::predefined().remove(0);
+        attach_to(&mut containers[0], &bridge, &[]);
         let host = Self::new(info, containers);
         *host.volume_list() = vec![MockVolume::named(
             &format!("{prefix}_html"),
@@ -451,6 +507,172 @@ impl MockVolume {
     }
 }
 
+/// A sample network.
+#[derive(Debug, Clone)]
+struct MockNetwork {
+    network: NetworkSummary,
+    options: BTreeMap<String, String>,
+}
+
+impl MockNetwork {
+    fn from_fields(f: NetworkFields) -> Self {
+        let mut options = BTreeMap::new();
+        if f.driver == "bridge" {
+            let bridge = if f.name == "bridge" {
+                "docker0".to_owned()
+            } else {
+                format!("br-{}", &f.id[..12])
+            };
+            options.insert("com.docker.network.bridge.name".to_owned(), bridge);
+        }
+        Self {
+            network: NetworkSummary::new(f),
+            options,
+        }
+    }
+
+    /// `bridge`, `host` and `none`, as every daemon has them.
+    fn predefined() -> Vec<Self> {
+        let started = now() - 30 * DAY;
+        let base = |name: &str, driver: &str| NetworkFields {
+            id: fake_id(&format!("net-{name}")),
+            name: name.to_owned(),
+            driver: driver.to_owned(),
+            scope: "local".into(),
+            created: started,
+            ..Default::default()
+        };
+        vec![
+            Self::from_fields(NetworkFields {
+                pools: vec![pool("172.17.0.0/16")],
+                ..base("bridge", "bridge")
+            }),
+            Self::from_fields(base("host", "host")),
+            Self::from_fields(base("none", "null")),
+        ]
+    }
+
+    /// A user-made bridge network.
+    fn new(name: &str, subnet: &str, project: Option<&str>, age: i64) -> Self {
+        let mut labels = BTreeMap::new();
+        if let Some(p) = project {
+            labels.insert(ComposeRef::PROJECT_LABEL.to_owned(), p.to_owned());
+            let short = name.strip_prefix(&format!("{p}_")).unwrap_or(name);
+            labels.insert("com.docker.compose.network".to_owned(), short.to_owned());
+        }
+        Self::from_fields(NetworkFields {
+            id: fake_id(&format!("net-{name}")),
+            name: name.to_owned(),
+            driver: "bridge".into(),
+            scope: "local".into(),
+            created: now() - age,
+            pools: vec![pool(subnet)],
+            labels,
+            ..Default::default()
+        })
+    }
+
+    fn internal(mut self) -> Self {
+        self.network.internal = true;
+        self
+    }
+
+    fn attachable(mut self) -> Self {
+        self.network.attachable = true;
+        self
+    }
+
+    fn label(mut self, k: &str, v: &str) -> Self {
+        self.network.labels.insert(k.to_owned(), v.to_owned());
+        self
+    }
+
+    fn subnet(&self) -> Option<(std::net::Ipv4Addr, u8)> {
+        let s = self.network.pools.first()?.subnet.as_deref()?;
+        match nem_core::parse_cidr(s)? {
+            (std::net::IpAddr::V4(a), p) => Some((a, p)),
+            _ => None,
+        }
+    }
+
+    fn gateway(&self) -> Option<String> {
+        self.network.pools.first()?.gateway.clone()
+    }
+
+    fn detail(&self, users: &[ContainerSummary]) -> NetworkDetail {
+        let n = &self.network;
+        let prefix = self.subnet().map_or(16, |(_, p)| p);
+        let endpoints = users
+            .iter()
+            .filter(|c| is_active(c.state))
+            .filter_map(|c| {
+                let link = c.networks.iter().find(|l| l.network_id == n.id)?;
+                let ip = link.ip.clone()?;
+                let mac = ip
+                    .split('.')
+                    .filter_map(|o| o.parse::<u8>().ok())
+                    .map(|o| format!("{o:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(":");
+                Some(NetworkEndpoint {
+                    container_id: c.id.clone(),
+                    name: c.name.clone(),
+                    ipv4: Some(format!("{ip}/{prefix}")),
+                    ipv6: None,
+                    mac: Some(format!("02:42:{mac}")),
+                })
+            })
+            .collect();
+        NetworkDetail {
+            network: n.clone(),
+            ipam_driver: "default".into(),
+            options: self.options.clone(),
+            endpoints,
+            raw: format!(
+                "{{\n  \"Name\": \"{}\",\n  \"Id\": \"{}\",\n  \"Driver\": \"{}\",\n  \"Scope\": \"{}\",\n  \"Internal\": {},\n  \"IPAM\": {:?},\n  \"Labels\": {:?},\n  \"Note\": \"sample data\"\n}}",
+                n.name, n.id, n.driver, n.scope, n.internal, n.pools, n.labels
+            ),
+        }
+    }
+}
+
+/// An address pool with the first address as gateway.
+fn pool(subnet: &str) -> IpamPool {
+    let gateway = match nem_core::parse_cidr(subnet) {
+        Some((std::net::IpAddr::V4(a), _)) => {
+            Some(std::net::Ipv4Addr::from(u32::from(a) + 1).to_string())
+        }
+        _ => None,
+    };
+    IpamPool {
+        subnet: Some(subnet.to_owned()),
+        gateway,
+        ip_range: None,
+    }
+}
+
+/// Running, paused or between restarts: holds an endpoint on its networks.
+fn is_active(state: ContainerState) -> bool {
+    matches!(
+        state,
+        ContainerState::Running | ContainerState::Paused | ContainerState::Restarting
+    )
+}
+
+/// Attaches `c` to `n` with the next free address of its subnet.
+fn attach_to(c: &mut ContainerSummary, n: &MockNetwork, taken: &[String]) {
+    let ip = n.subnet().and_then(|(base, _)| {
+        (2..250u32)
+            .map(|k| std::net::Ipv4Addr::from(u32::from(base) + k).to_string())
+            .find(|ip| !taken.contains(ip))
+    });
+    c.networks.push(ContainerNetwork {
+        name: n.network.name.clone(),
+        network_id: n.network.id.clone(),
+        ip,
+    });
+}
+
 impl MockDocker {
     pub fn container_count(&self) -> u32 {
         self.list().len() as u32
@@ -466,6 +688,33 @@ impl MockDocker {
 
     fn volume_list(&self) -> std::sync::MutexGuard<'_, Vec<MockVolume>> {
         self.volumes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn network_list(&self) -> std::sync::MutexGuard<'_, Vec<MockNetwork>> {
+        self.networks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The network named, or id-prefixed by, `network`.
+    fn find_network(&self, network: &str) -> Result<MockNetwork, DockerError> {
+        check_network_ref(network)?;
+        let list = self.network_list();
+        list.iter()
+            .find(|n| n.network.name == network || n.network.id == network)
+            .or_else(|| list.iter().find(|n| n.network.id.starts_with(network)))
+            .cloned()
+            .ok_or_else(|| DockerError::Api {
+                status: 404,
+                message: format!("network {network} not found"),
+            })
+    }
+
+    /// Containers, running or not, attached to network `id`.
+    fn network_users(&self, id: &str) -> Vec<ContainerSummary> {
+        self.list()
+            .iter()
+            .filter(|c| c.networks.iter().any(|n| n.network_id == id))
+            .cloned()
+            .collect()
     }
 
     fn find_volume(&self, name: &str) -> Result<MockVolume, DockerError> {
@@ -552,6 +801,15 @@ impl DockerApi for MockDocker {
             .iter()
             .filter(|c| all || c.state.is_running())
             .cloned()
+            .map(|mut c| {
+                // Addresses are kept for the next start, shown while up.
+                if !is_active(c.state) {
+                    for n in &mut c.networks {
+                        n.ip = None;
+                    }
+                }
+                c
+            })
             .collect())
     }
 
@@ -599,6 +857,19 @@ impl DockerApi for MockDocker {
             (ContainerAction::Unpause, s) if s != Paused => return Err(conflict("not paused")),
             (ContainerAction::Start, Paused) => return Err(conflict("paused, unpause it instead")),
             _ => {}
+        }
+        if matches!(action, ContainerAction::Start | ContainerAction::Restart) {
+            let nets = self.network_list();
+            if let Some(gone) = target
+                .networks
+                .iter()
+                .find(|l| !nets.iter().any(|n| n.network.id == l.network_id))
+            {
+                return Err(DockerError::Api {
+                    status: 404,
+                    message: format!("network {} not found", gone.name),
+                });
+            }
         }
         let state = action.resulting_state();
         let mut list = self.list();
@@ -664,11 +935,7 @@ impl DockerApi for MockDocker {
     async fn inspect_container(&self, id: &str) -> Result<ContainerDetail, DockerError> {
         let c = self.find(id)?;
         let running = c.state.is_running();
-        let project = c.compose.as_ref().map(|r| r.project.clone());
-        let network = project
-            .as_ref()
-            .map(|p| format!("{p}_default"))
-            .unwrap_or_else(|| "bridge".into());
+        let nets = self.network_list().clone();
         let mut labels = BTreeMap::new();
         if let Some(r) = &c.compose {
             labels.insert(ComposeRef::PROJECT_LABEL.to_owned(), r.project.clone());
@@ -722,13 +989,25 @@ impl DockerApi for MockDocker {
                     read_only: m.read_only,
                 })
                 .collect(),
-            networks: vec![NetworkAttachment {
-                name: network,
-                ip: running.then(|| "172.20.0.4".to_owned()),
-                gateway: Some("172.20.0.1".into()),
-                mac: None,
-                aliases: c.compose.iter().filter_map(|r| r.service.clone()).collect(),
-            }],
+            networks: c
+                .networks
+                .iter()
+                .map(|l| {
+                    let n = nets.iter().find(|n| n.network.id == l.network_id);
+                    NetworkAttachment {
+                        name: l.name.clone(),
+                        ip: l.ip.clone().filter(|_| is_active(c.state)),
+                        gateway: n.and_then(MockNetwork::gateway),
+                        mac: None,
+                        aliases: match n {
+                            Some(n) if n.network.compose_project.is_some() => {
+                                c.compose.iter().filter_map(|r| r.service.clone()).collect()
+                            }
+                            _ => Vec::new(),
+                        },
+                    }
+                })
+                .collect(),
             compose: c.compose.clone(),
             memory_limit: c.stats.map(|s| s.mem_limit_bytes),
             cpu_limit: Some(2.0),
@@ -995,6 +1274,250 @@ impl DockerApi for MockDocker {
             if gone {
                 out.deleted.push(v.volume.name.clone());
                 out.space_reclaimed += v.size;
+            }
+            !gone
+        });
+        Ok(out)
+    }
+
+    async fn list_networks(&self) -> Result<Vec<NetworkSummary>, DockerError> {
+        Ok(self
+            .network_list()
+            .iter()
+            .map(|n| n.network.clone())
+            .collect())
+    }
+
+    async fn inspect_network(&self, network: &str) -> Result<NetworkDetail, DockerError> {
+        let n = self.find_network(network)?;
+        Ok(n.detail(&self.network_users(&n.network.id)))
+    }
+
+    async fn create_network(&self, spec: &NetworkCreate) -> Result<NetworkDetail, DockerError> {
+        check_network_ref(&spec.name)?;
+        let api = |status, message: String| Err(DockerError::Api { status, message });
+        if self
+            .network_list()
+            .iter()
+            .any(|n| n.network.name == spec.name)
+        {
+            return api(
+                409,
+                format!("network with name {} already exists", spec.name),
+            );
+        }
+        let driver = spec.driver.as_deref().unwrap_or("bridge");
+        match driver {
+            "bridge" | "macvlan" | "ipvlan" => {}
+            "overlay" => {
+                return api(
+                    503,
+                    "This node is not a swarm manager. Use \"docker swarm init\" or \"docker swarm join\" to connect this node to swarm and try again.".into(),
+                );
+            }
+            other => {
+                return api(404, format!("plugin \"{other}\" not found"));
+            }
+        }
+        let taken: Vec<(std::net::Ipv4Addr, u8)> = self
+            .network_list()
+            .iter()
+            .filter_map(MockNetwork::subnet)
+            .collect();
+        let overlaps = |a: std::net::Ipv4Addr, p: u8| {
+            taken.iter().any(|&(b, q)| {
+                let m = p.min(q);
+                nem_core::network::cidr_contains(a.into(), m, b.into())
+            })
+        };
+        let mut pool = match &spec.subnet {
+            Some(s) => {
+                let Some((std::net::IpAddr::V4(a), p)) = nem_core::parse_cidr(s) else {
+                    return api(400, format!("invalid subnet {s}"));
+                };
+                if overlaps(a, p) {
+                    return api(
+                        403,
+                        "Pool overlaps with other one on this address space".into(),
+                    );
+                }
+                let mut pool = pool(s);
+                if let Some(g) = &spec.gateway {
+                    pool.gateway = Some(g.clone());
+                }
+                pool.ip_range = spec.ip_range.clone();
+                pool
+            }
+            // Like the daemon: the next free 172.x.0.0/16.
+            None => match (24..32u8)
+                .map(|x| std::net::Ipv4Addr::new(172, x, 0, 0))
+                .find(|a| !overlaps(*a, 16))
+            {
+                Some(a) => pool(&format!("{a}/16")),
+                None => {
+                    return api(
+                        403,
+                        "could not find an available, non-overlapping IPv4 address pool".into(),
+                    );
+                }
+            },
+        };
+        if spec.subnet.is_none() {
+            pool.ip_range = None;
+        }
+        let mut n = MockNetwork::from_fields(NetworkFields {
+            id: fake_id(&format!("net-{}-{}", spec.name, now())),
+            name: spec.name.clone(),
+            driver: driver.to_owned(),
+            scope: "local".into(),
+            created: now(),
+            internal: spec.internal,
+            attachable: spec.attachable,
+            ipv6: spec.ipv6,
+            pools: vec![pool],
+            labels: spec.labels.clone(),
+            ..Default::default()
+        });
+        n.options.extend(spec.options.clone());
+        let detail = n.detail(&[]);
+        self.network_list().push(n);
+        Ok(detail)
+    }
+
+    async fn remove_network(&self, network: &str) -> Result<(), DockerError> {
+        let n = self.find_network(network)?;
+        let forbidden = |message: String| {
+            Err(DockerError::Api {
+                status: 403,
+                message,
+            })
+        };
+        if nem_core::is_predefined_network(&n.network.name) {
+            return forbidden(format!(
+                "{} is a pre-defined network and cannot be removed",
+                n.network.name
+            ));
+        }
+        // Only running containers hold it; stopped ones lose it.
+        if self
+            .network_users(&n.network.id)
+            .iter()
+            .any(|c| is_active(c.state))
+        {
+            return forbidden(format!(
+                "error while removing network: network {} id {} has active endpoints",
+                n.network.name, n.network.id
+            ));
+        }
+        self.network_list().retain(|x| x.network.id != n.network.id);
+        Ok(())
+    }
+
+    async fn connect_network(
+        &self,
+        network: &str,
+        spec: &NetworkConnect,
+    ) -> Result<(), DockerError> {
+        let n = self.find_network(network)?;
+        let c = self.find(&spec.container)?;
+        let api = |status, message: String| Err(DockerError::Api { status, message });
+        if matches!(n.network.driver.as_str(), "host" | "null") {
+            return api(
+                400,
+                format!(
+                    "container cannot be disconnected from host network or connected to {} network",
+                    n.network.name
+                ),
+            );
+        }
+        if c.networks.iter().any(|l| l.network_id == n.network.id) {
+            return api(
+                403,
+                format!(
+                    "endpoint with name {} already exists in network {}",
+                    c.name, n.network.name
+                ),
+            );
+        }
+        let taken: Vec<String> = self
+            .network_users(&n.network.id)
+            .iter()
+            .flat_map(|u| u.networks.iter())
+            .filter(|l| l.network_id == n.network.id)
+            .filter_map(|l| l.ip.clone())
+            .collect();
+        if let Some(ip) = &spec.ipv4 {
+            let user_subnet = n.network.pools.iter().any(|p| p.subnet.is_some())
+                && !nem_core::is_predefined_network(&n.network.name);
+            if !user_subnet {
+                return api(
+                    400,
+                    "user specified IP address is supported only when connecting to networks with user configured subnets".into(),
+                );
+            }
+            let inside = n.subnet().is_some_and(|(a, p)| {
+                ip.parse::<std::net::IpAddr>()
+                    .is_ok_and(|i| nem_core::network::cidr_contains(a.into(), p, i))
+            });
+            if !inside {
+                return api(
+                    400,
+                    format!("no configured subnet contains IP address {ip}"),
+                );
+            }
+            if taken.contains(ip) || n.gateway().as_ref() == Some(ip) {
+                return api(403, format!("Address already in use: {ip}"));
+            }
+        }
+        let mut list = self.list();
+        if let Some(target) = list.iter_mut().find(|x| x.id == c.id) {
+            match &spec.ipv4 {
+                Some(ip) => target.networks.push(ContainerNetwork {
+                    name: n.network.name.clone(),
+                    network_id: n.network.id.clone(),
+                    ip: Some(ip.clone()),
+                }),
+                None => attach_to(target, &n, &taken),
+            }
+        }
+        Ok(())
+    }
+
+    async fn disconnect_network(
+        &self,
+        network: &str,
+        container: &str,
+        _force: bool,
+    ) -> Result<(), DockerError> {
+        let n = self.find_network(network)?;
+        let c = self.find(container)?;
+        if !c.networks.iter().any(|l| l.network_id == n.network.id) {
+            return Err(DockerError::Api {
+                status: 403,
+                message: format!(
+                    "container {} is not connected to network {}",
+                    c.id, n.network.name
+                ),
+            });
+        }
+        if let Some(target) = self.list().iter_mut().find(|x| x.id == c.id) {
+            target.networks.retain(|l| l.network_id != n.network.id);
+        }
+        Ok(())
+    }
+
+    async fn prune_networks(&self) -> Result<NetworksRemoved, DockerError> {
+        let active: std::collections::HashSet<String> = self
+            .list()
+            .iter()
+            .filter(|c| is_active(c.state))
+            .flat_map(|c| c.networks.iter().map(|l| l.network_id.clone()))
+            .collect();
+        let mut out = NetworksRemoved::default();
+        self.network_list().retain(|n| {
+            let gone = !n.network.builtin && !active.contains(&n.network.id);
+            if gone {
+                out.deleted.push(n.network.name.clone());
             }
             !gone
         });
@@ -1336,6 +1859,122 @@ mod tests {
         assert!(d.list_volumes().await.unwrap().iter().all(|v| !v.anonymous));
         let mounts = d.inspect_container("shop-api-api-1").await.unwrap().mounts;
         assert_eq!(mounts[0].name.as_deref(), Some("shop-api_uploads"));
+    }
+
+    #[tokio::test]
+    async fn network_calls_change_the_sample_state() {
+        let d = MockDocker::sample_api_host();
+        let nets = d.list_networks().await.unwrap();
+        assert_eq!(nets.len(), 9);
+        assert_eq!(nets.iter().filter(|n| n.builtin).count(), 3);
+        let containers = d.list_containers(true).await.unwrap();
+        let nginx = containers
+            .iter()
+            .find(|c| c.name == "shop-api-nginx-1")
+            .unwrap();
+        assert_eq!(nginx.networks.len(), 2);
+        let backup = containers
+            .iter()
+            .find(|c| c.name == "backup-nightly")
+            .unwrap();
+        assert_eq!(backup.networks[0].ip, None, "stopped: no address");
+
+        let shop = d.inspect_network("shop-api_default").await.unwrap();
+        assert_eq!(shop.network.compose_project.as_deref(), Some("shop-api"));
+        assert_eq!(shop.endpoints.len(), 4);
+        assert_eq!(shop.endpoints[0].ipv4.as_deref(), Some("172.20.0.2/16"));
+        let by_id = d.inspect_network(&shop.network.id[..12]).await.unwrap();
+        assert_eq!(by_id.network.name, "shop-api_default");
+        let detail = d.inspect_container("shop-api-nginx-1").await.unwrap();
+        assert_eq!(detail.networks.len(), 2);
+        assert_eq!(detail.networks[0].gateway.as_deref(), Some("172.20.0.1"));
+
+        let forbidden = |e: DockerError| matches!(e, DockerError::Api { status: 403, .. });
+        assert!(forbidden(d.remove_network("bridge").await.unwrap_err()));
+        assert!(forbidden(d.remove_network("proxy").await.unwrap_err()));
+        assert!(d.remove_network("../x").await.is_err());
+
+        let spec = NetworkCreate {
+            name: "backend".into(),
+            subnet: Some("10.89.0.0/24".into()),
+            internal: true,
+            ..Default::default()
+        };
+        let made = d.create_network(&spec).await.unwrap();
+        assert_eq!(made.network.pools[0].gateway.as_deref(), Some("10.89.0.1"));
+        assert!(made.network.internal);
+        let dup = d.create_network(&spec).await.unwrap_err();
+        assert!(matches!(dup, DockerError::Api { status: 409, .. }));
+        let overlap = NetworkCreate {
+            name: "other".into(),
+            subnet: Some("10.89.0.128/25".into()),
+            ..Default::default()
+        };
+        assert!(forbidden(d.create_network(&overlap).await.unwrap_err()));
+        let auto = NetworkCreate {
+            name: "auto".into(),
+            ..Default::default()
+        };
+        let auto = d.create_network(&auto).await.unwrap();
+        assert_eq!(
+            auto.network.pools[0].subnet.as_deref(),
+            Some("172.24.0.0/16")
+        );
+
+        // Connect with a fixed address, then disconnect.
+        let join = NetworkConnect {
+            container: "shop-api-api-1".into(),
+            aliases: vec![],
+            ipv4: Some("10.89.0.50".into()),
+        };
+        d.connect_network("backend", &join).await.unwrap();
+        assert!(forbidden(
+            d.connect_network("backend", &join).await.unwrap_err()
+        ));
+        let detail = d.inspect_network("backend").await.unwrap();
+        assert_eq!(detail.endpoints[0].ipv4.as_deref(), Some("10.89.0.50/24"));
+        let other = NetworkConnect {
+            container: "shop-api-worker-1".into(),
+            ipv4: Some("10.89.0.50".into()),
+            ..Default::default()
+        };
+        assert!(d.connect_network("backend", &other).await.is_err(), "taken");
+        let on_bridge = NetworkConnect {
+            ipv4: Some("172.17.0.9".into()),
+            ..other.clone()
+        };
+        assert!(d.connect_network("bridge", &on_bridge).await.is_err());
+        assert!(d.connect_network("host", &other).await.is_err());
+        d.disconnect_network("backend", "shop-api-api-1", false)
+            .await
+            .unwrap();
+        assert!(
+            d.disconnect_network("backend", "shop-api-api-1", false)
+                .await
+                .is_err()
+        );
+
+        // Prune: unused ones and the one only a stopped container uses; the
+        // stopped container then cannot start.
+        let pruned = d.prune_networks().await.unwrap();
+        let mut deleted = pruned.deleted.clone();
+        deleted.sort();
+        assert_eq!(
+            deleted,
+            [
+                "auto",
+                "backend",
+                "backup-net",
+                "ci-runner_default",
+                "legacy-net"
+            ]
+        );
+        let err = d
+            .container_action("backup-nightly", ContainerAction::Start)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DockerError::Api { status: 404, .. }));
+        assert_eq!(d.list_networks().await.unwrap().len(), 6);
     }
 
     #[tokio::test]

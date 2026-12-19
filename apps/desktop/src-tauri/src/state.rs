@@ -6,7 +6,8 @@ use std::time::Instant;
 use nem_core::{
     ActiveTransport, AuthMethod, ConnectionState, ContainerAction, ContainerDetail, ContainerStats,
     ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
-    LogLine, LogsQuery, PullResult, ServerId, ServerInfo, ServerProfile, TransportPreference,
+    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
+    NetworksRemoved, PullResult, ServerId, ServerInfo, ServerProfile, TransportPreference,
     VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
@@ -184,6 +185,64 @@ impl Backend {
         match self {
             Self::Mock(m) => m.prune_volumes(all).await,
             Self::Remote(r) => r.prune_volumes(all).await,
+        }
+    }
+
+    pub async fn list_networks(&self) -> Result<Vec<NetworkSummary>, DockerError> {
+        match self {
+            Self::Mock(m) => m.list_networks().await,
+            Self::Remote(r) => r.list_networks().await,
+        }
+    }
+
+    pub async fn inspect_network(&self, network: &str) -> Result<NetworkDetail, DockerError> {
+        match self {
+            Self::Mock(m) => m.inspect_network(network).await,
+            Self::Remote(r) => r.inspect_network(network).await,
+        }
+    }
+
+    pub async fn create_network(&self, spec: &NetworkCreate) -> Result<NetworkDetail, DockerError> {
+        match self {
+            Self::Mock(m) => m.create_network(spec).await,
+            Self::Remote(r) => r.create_network(spec).await,
+        }
+    }
+
+    pub async fn remove_network(&self, network: &str) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.remove_network(network).await,
+            Self::Remote(r) => r.remove_network(network).await,
+        }
+    }
+
+    pub async fn connect_network(
+        &self,
+        network: &str,
+        spec: &NetworkConnect,
+    ) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.connect_network(network, spec).await,
+            Self::Remote(r) => r.connect_network(network, spec).await,
+        }
+    }
+
+    pub async fn disconnect_network(
+        &self,
+        network: &str,
+        container: &str,
+        force: bool,
+    ) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.disconnect_network(network, container, force).await,
+            Self::Remote(r) => r.disconnect_network(network, container, force).await,
+        }
+    }
+
+    pub async fn prune_networks(&self) -> Result<NetworksRemoved, DockerError> {
+        match self {
+            Self::Mock(m) => m.prune_networks().await,
+            Self::Remote(r) => r.prune_networks().await,
         }
     }
 

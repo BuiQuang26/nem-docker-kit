@@ -89,6 +89,8 @@ export function useContainerActions(
       // Removing a container frees its volumes (and may delete anonymous ones).
       void queryClient.invalidateQueries({ queryKey: ["volumes", serverId] });
       void queryClient.invalidateQueries({ queryKey: ["volumeUsage", serverId] });
+      // Starting or stopping changes who holds a network.
+      void queryClient.invalidateQueries({ queryKey: ["network", serverId] });
     },
   });
 

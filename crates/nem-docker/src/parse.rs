@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use nem_core::{
-    ComposeRef, ContainerState, ContainerSummary, DiskPart, DiskUsage, DockerEvent, ImageSummary,
-    PortMapping, VolumeMount,
+    ComposeRef, ContainerNetwork, ContainerState, ContainerSummary, DiskPart, DiskUsage,
+    DockerEvent, ImageSummary, PortMapping, VolumeMount,
 };
 use serde::Deserialize;
 
@@ -33,6 +33,24 @@ struct RawContainer {
     labels: Option<BTreeMap<String, String>>,
     #[serde(default)]
     mounts: Option<Vec<RawMount>>,
+    #[serde(default)]
+    network_settings: Option<RawNetworkSettings>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RawNetworkSettings {
+    #[serde(default)]
+    networks: Option<BTreeMap<String, RawContainerNetwork>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RawContainerNetwork {
+    #[serde(rename = "NetworkID", default)]
+    network_id: String,
+    #[serde(rename = "IPAddress", default)]
+    ip_address: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,6 +175,17 @@ fn into_summary(raw: RawContainer) -> ContainerSummary {
                     destination: m.destination,
                     read_only: !m.rw,
                 })
+            })
+            .collect(),
+        networks: raw
+            .network_settings
+            .and_then(|n| n.networks)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, n)| ContainerNetwork {
+                name,
+                network_id: n.network_id,
+                ip: (!n.ip_address.is_empty()).then_some(n.ip_address),
             })
             .collect(),
     }
@@ -429,6 +458,10 @@ mod tests {
           {"Type": "volume", "Name": "cache", "Destination": "/cache", "RW": false},
           {"Type": "bind", "Source": "/srv/shop-api/config", "Destination": "/app/config", "RW": false}
         ],
+        "NetworkSettings": {"Networks": {
+          "shop-api_default": {"NetworkID": "7d2c", "IPAddress": "172.20.0.4", "Gateway": "172.20.0.1"},
+          "proxy": {"NetworkID": "9e1a", "IPAddress": ""}
+        }},
         "SomeFieldFromTheFuture": true
       },
       {
@@ -457,12 +490,18 @@ mod tests {
         assert_eq!(api.volumes[0].name, "shop-api_uploads");
         assert!(!api.volumes[0].read_only);
         assert!(api.volumes[1].read_only);
+        assert_eq!(api.networks.len(), 2);
+        assert_eq!(api.networks[0].name, "proxy");
+        assert_eq!(api.networks[0].ip, None);
+        assert_eq!(api.networks[1].network_id, "7d2c");
+        assert_eq!(api.networks[1].ip.as_deref(), Some("172.20.0.4"));
 
         let backup = &list[1];
         assert_eq!(backup.state, ContainerState::Exited);
         assert_eq!(backup.exit_code, Some(1));
         assert!(backup.compose.is_none());
         assert!(backup.volumes.is_empty());
+        assert!(backup.networks.is_empty());
     }
 
     #[test]
