@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 
 import type { ServerId, ServerListItem } from "../api/types";
 import { LANGUAGES } from "../i18n";
+import { BrandLogo } from "./BrandLogo";
 import { Icon } from "./Icon";
 import { Select } from "./Select";
 import { ConnectionDot } from "./Status";
@@ -40,7 +41,7 @@ export function Sidebar({ servers, selectedId, onSelect, onAdd, onSearch }: Prop
     <nav className="sidebar" aria-label={t("sidebar.label")}>
       <div className="brand">
         <span className="brand-mark" aria-hidden="true">
-          N
+          <BrandLogo size={28} />
         </span>
         {t("app.name")}
       </div>
