@@ -6,18 +6,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nem_core::{
-    ComposeRef, ContainerAction, ContainerDetail, ContainerNetwork, ContainerState, ContainerStats,
-    ContainerSummary, DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageDetail,
-    ImageLayer, ImageSummary, ImagesRemoved, IpamPool, LogLine, LogStream, LogsQuery,
-    NetworkAttachment, NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint,
-    NetworkFields, NetworkSummary, NetworksRemoved, PortMapping, PullResult, ServerInfo,
-    StatsSnapshot, VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary, VolumeUsage,
-    VolumesRemoved,
+    BACKUP_DIR, ComposeAction, ComposeCheck, ComposeFile, ComposeFileKind, ComposeProject,
+    ComposeRef, ComposeRun, ComposeSave, ComposeSaved, ContainerAction, ContainerDetail,
+    ContainerNetwork, ContainerState, ContainerStats, ContainerSummary, DiskPart, DiskUsage,
+    DockerEvent, FsUsage, HostStats, ImageDetail, ImageLayer, ImageSummary, ImagesRemoved,
+    IpamPool, LogLine, LogStream, LogsQuery, NetworkAttachment, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkEndpoint, NetworkFields, NetworkSummary, NetworksRemoved, PortMapping,
+    PullResult, ServerInfo, StatsSnapshot, VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary,
+    VolumeUsage, VolumesRemoved,
 };
 
 use crate::{
-    DockerApi, DockerError, MAX_LOG_LINES, check_container_ref, check_image_ref, check_network_ref,
-    check_volume_name,
+    ComposeApi, ComposeError, DockerApi, DockerError, MAX_LOG_LINES, check_compose_target,
+    check_container_ref, check_image_ref, check_network_ref, check_volume_name,
 };
 
 const MB: u64 = 1024 * 1024;
@@ -33,6 +34,7 @@ pub struct MockDocker {
     images: Arc<Mutex<Vec<ImageSummary>>>,
     volumes: Arc<Mutex<Vec<MockVolume>>>,
     networks: Arc<Mutex<Vec<MockNetwork>>>,
+    compose: Arc<Mutex<MockCompose>>,
     disk: DiskUsage,
     events: Vec<DockerEvent>,
     host: HostStats,
@@ -59,6 +61,7 @@ impl MockDocker {
             images: Arc::new(Mutex::new(images)),
             volumes: Arc::new(Mutex::new(Vec::new())),
             networks: Arc::new(Mutex::new(MockNetwork::predefined())),
+            compose: Arc::new(Mutex::new(MockCompose::default())),
             disk: DiskUsage::default(),
             events: Vec::new(),
         }
@@ -85,6 +88,15 @@ impl MockDocker {
                 labels.insert(ComposeRef::PROJECT_LABEL.to_owned(), project.to_owned());
                 labels.insert(ComposeRef::SERVICE_LABEL.to_owned(), service.to_owned());
                 labels.insert(ComposeRef::WORKING_DIR_LABEL.to_owned(), dir.to_owned());
+                let file = if project == "shop-api" {
+                    "docker-compose.yml"
+                } else {
+                    "compose.yml"
+                };
+                labels.insert(
+                    ComposeRef::CONFIG_FILES_LABEL.to_owned(),
+                    format!("{dir}/{file}"),
+                );
             }
             ContainerSummary {
                 id: fake_id(name),
@@ -341,6 +353,14 @@ impl MockDocker {
         *host.image_list() = images;
         *host.volume_list() = volumes;
         *host.network_list() = networks;
+        host.compose_store().files = BTreeMap::from(
+            [
+                ("/srv/shop-api/docker-compose.yml", SHOP_API_COMPOSE),
+                ("/srv/shop-api/.env", SHOP_API_ENV),
+                ("/opt/monitoring/compose.yml", MONITORING_COMPOSE),
+            ]
+            .map(|(p, c)| (p.to_owned(), c.to_owned())),
+        );
         host.disk = DiskUsage {
             images: DiskPart {
                 count: 18,
@@ -692,6 +712,10 @@ impl MockDocker {
 
     fn network_list(&self) -> std::sync::MutexGuard<'_, Vec<MockNetwork>> {
         self.networks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn compose_store(&self) -> std::sync::MutexGuard<'_, MockCompose> {
+        self.compose.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The network named, or id-prefixed by, `network`.
@@ -1708,6 +1732,305 @@ fn sample_detail(i: &ImageSummary) -> ImageDetail {
     }
 }
 
+/// Compose files of the sample projects and the containers a `down` took
+/// away (an `up` brings them back).
+#[derive(Debug, Default)]
+struct MockCompose {
+    files: BTreeMap<String, String>,
+    down: BTreeMap<String, Vec<ContainerSummary>>,
+}
+
+const SHOP_API_COMPOSE: &str = "services:
+  api:
+    image: ghcr.io/nem/shop-api:1.8.2
+    env_file: .env
+    ports: [\"8080:80\"]
+    volumes:
+      - uploads:/app/uploads
+    depends_on: [redis]
+  worker:
+    image: ghcr.io/nem/shop-api:1.8.2
+    command: [\"worker\"]
+    env_file: .env
+    volumes:
+      - uploads:/app/uploads:ro
+  redis:
+    image: redis:7.4-alpine
+    volumes:
+      - redis-data:/data
+  nginx:
+    image: nginx:1.27
+    ports: [\"80:80\", \"443:443\"]
+    networks: [default, proxy]
+
+volumes:
+  uploads: {}
+  redis-data: {}
+
+networks:
+  proxy:
+    external: true
+";
+
+const SHOP_API_ENV: &str = "# Read by api and worker\nAPP_ENV=production\nREDIS_URL=redis://redis:6379/0\nLOG_LEVEL=info\n";
+
+const MONITORING_COMPOSE: &str = "services:
+  prometheus:
+    image: prom/prometheus:v2.54
+    ports: [\"9090:9090\"]
+    volumes:
+      - prometheus-data:/prometheus
+  grafana:
+    image: grafana/grafana:11.2
+    ports: [\"3000:3000\"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+    networks: [default, proxy]
+
+volumes:
+  prometheus-data: {}
+  grafana-data: {}
+
+networks:
+  proxy:
+    external: true
+";
+
+/// What the sample host's "Compose" says about a file: a rough stand-in
+/// for `docker compose config` (indentation, `key: value` lines).
+fn mock_compose_problem(content: &str, kind: ComposeFileKind) -> Option<String> {
+    for (i, line) in content.lines().enumerate() {
+        let n = i + 1;
+        let body = line.trim();
+        if body.is_empty() || body.starts_with('#') {
+            continue;
+        }
+        match kind {
+            ComposeFileKind::Env => {
+                let key = body.split('=').next().unwrap_or_default();
+                let valid = body.contains('=')
+                    && key
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !valid {
+                    return Some(format!(
+                        "failed to read .env: line {n}: unexpected character in variable name {body:?}"
+                    ));
+                }
+            }
+            ComposeFileKind::Config => {
+                if line.starts_with('\t') || line.trim_start_matches(' ').starts_with('\t') {
+                    return Some(format!(
+                        "yaml: line {n}: found character that cannot start any token"
+                    ));
+                }
+                if !body.starts_with('-') && !body.contains(':') {
+                    return Some(format!("yaml: line {n}: could not find expected ':'"));
+                }
+            }
+        }
+    }
+    if kind == ComposeFileKind::Config && !content.lines().any(|l| l.starts_with("services:")) {
+        return Some("no service is defined: the file has no top-level `services:`".into());
+    }
+    None
+}
+
+/// `YYYYmmdd-HHMMSS` (UTC) for a Unix time, like `date +%Y%m%d-%H%M%S`.
+fn backup_stamp(t: i64) -> String {
+    let (days, secs) = (t.div_euclid(DAY), t.rem_euclid(DAY));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+impl MockDocker {
+    fn compose_kind(project: &ComposeProject, path: &str) -> ComposeFileKind {
+        if path == project.env_file() {
+            ComposeFileKind::Env
+        } else {
+            ComposeFileKind::Config
+        }
+    }
+
+    fn compose_file(&self, project: &ComposeProject, path: &str) -> ComposeFile {
+        let content = self.compose_store().files.get(path).cloned();
+        ComposeFile {
+            path: path.to_owned(),
+            kind: Self::compose_kind(project, path),
+            exists: content.is_some(),
+            version: nem_core::content_version(content.as_deref().unwrap_or("").as_bytes()),
+            content: content.unwrap_or_default(),
+        }
+    }
+}
+
+impl ComposeApi for MockDocker {
+    async fn compose_files(
+        &self,
+        project: &ComposeProject,
+    ) -> Result<Vec<ComposeFile>, ComposeError> {
+        check_compose_target(project, None)?;
+        let mut files = Vec::new();
+        for path in &project.config_files {
+            let f = self.compose_file(project, path);
+            if !f.exists {
+                return Err(ComposeError::Failed(format!("{path}: no such file")));
+            }
+            files.push(f);
+        }
+        if files.is_empty() {
+            return Err(ComposeError::Failed(format!(
+                "no Compose file in {}",
+                project.working_dir
+            )));
+        }
+        files.push(self.compose_file(project, &project.env_file()));
+        Ok(files)
+    }
+
+    async fn compose_check(
+        &self,
+        project: &ComposeProject,
+        path: &str,
+        content: &str,
+    ) -> Result<ComposeCheck, ComposeError> {
+        check_compose_target(project, Some(path))?;
+        let problem = mock_compose_problem(content, Self::compose_kind(project, path));
+        Ok(ComposeCheck {
+            ok: problem.is_none(),
+            output: problem.unwrap_or_default(),
+        })
+    }
+
+    async fn compose_save(
+        &self,
+        project: &ComposeProject,
+        save: &ComposeSave,
+    ) -> Result<ComposeSaved, ComposeError> {
+        check_compose_target(project, Some(&save.path))?;
+        let kind = Self::compose_kind(project, &save.path);
+        if self.compose_file(project, &save.path).version != save.base_version {
+            return Err(ComposeError::Changed(save.path.clone()));
+        }
+        if let Some(problem) = mock_compose_problem(&save.content, kind) {
+            return Err(ComposeError::Invalid(problem));
+        }
+        let mut store = self.compose_store();
+        let backup = store.files.get(&save.path).cloned().map(|old| {
+            let (dir, name) = save.path.rsplit_once('/').unwrap_or(("", &save.path));
+            let path = format!("{dir}/{BACKUP_DIR}/{name}.{}", backup_stamp(now()));
+            store.files.insert(path.clone(), old);
+            path
+        });
+        store.files.insert(save.path.clone(), save.content.clone());
+        drop(store);
+        Ok(ComposeSaved {
+            file: self.compose_file(project, &save.path),
+            backup,
+        })
+    }
+
+    async fn compose_run(
+        &self,
+        project: &ComposeProject,
+        action: ComposeAction,
+    ) -> Result<ComposeRun, ComposeError> {
+        check_compose_target(project, None)?;
+        let started = std::time::Instant::now();
+        let ours = |c: &ContainerSummary| {
+            c.compose
+                .as_ref()
+                .is_some_and(|r| r.project == project.name)
+        };
+        let mut lines = Vec::new();
+        {
+            let mut list = self.list();
+            if action == ComposeAction::Up {
+                if let Some(mut back) = self.compose_store().down.remove(&project.name) {
+                    for c in &mut back {
+                        c.state = ContainerState::Created;
+                        lines.push(format!(" Container {}  Created", c.name));
+                    }
+                    list.extend(back);
+                }
+            }
+            if action == ComposeAction::Down {
+                let (gone, kept): (Vec<_>, Vec<_>) = list.drain(..).partition(|c| ours(c));
+                *list = kept;
+                for c in &gone {
+                    lines.push(format!(" Container {}  Stopped", c.name));
+                    lines.push(format!(" Container {}  Removed", c.name));
+                }
+                if !gone.is_empty() {
+                    self.compose_store().down.insert(project.name.clone(), gone);
+                }
+            }
+            let mut names: Vec<&mut ContainerSummary> =
+                list.iter_mut().filter(|c| ours(c)).collect();
+            names.sort_by(|a, b| a.name.cmp(&b.name));
+            for c in names {
+                let (state, word) = match action {
+                    ComposeAction::Up if c.state == ContainerState::Running => {
+                        lines.push(format!(" Container {}  Running", c.name));
+                        continue;
+                    }
+                    ComposeAction::Up => (ContainerState::Running, "Started"),
+                    ComposeAction::Restart => (ContainerState::Running, "Started"),
+                    ComposeAction::Stop => (ContainerState::Exited, "Stopped"),
+                    ComposeAction::Pull | ComposeAction::Down => {
+                        if action == ComposeAction::Pull {
+                            let svc = c.compose.as_ref().and_then(|r| r.service.clone());
+                            lines.push(format!(" {} Pulled", svc.unwrap_or_default()));
+                        }
+                        continue;
+                    }
+                };
+                c.state = state;
+                c.exit_code = (state == ContainerState::Exited).then_some(0);
+                c.status = if state == ContainerState::Running {
+                    "Up 1 second".into()
+                } else {
+                    "Exited (0) 1 second ago".into()
+                };
+                if state != ContainerState::Running {
+                    c.stats = None;
+                }
+                lines.push(format!(" Container {}  {word}", c.name));
+            }
+        }
+        if lines.is_empty() {
+            lines.push(format!("no container found for project {:?}", project.name));
+        }
+        let output = lines.join("\n") + "\n";
+        Ok(ComposeRun {
+            action,
+            command: format!("docker compose {}", action.args().join(" ")),
+            ok: true,
+            exit_code: Some(0),
+            output,
+            truncated: false,
+            duration_ms: started.elapsed().as_millis() as u64,
+            finished_at: now(),
+        })
+    }
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1732,6 +2055,71 @@ fn fake_id(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shop_project() -> ComposeProject {
+        ComposeProject {
+            name: "shop-api".into(),
+            working_dir: "/srv/shop-api".into(),
+            config_files: vec!["/srv/shop-api/docker-compose.yml".into()],
+        }
+    }
+
+    #[tokio::test]
+    async fn compose_calls_change_the_sample_state() {
+        let d = MockDocker::sample_api_host();
+        let p = shop_project();
+        let files = d.compose_files(&p).await.unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].path, "/srv/shop-api/.env");
+        assert!(files[1].exists);
+
+        // Not a file of the project.
+        assert!(matches!(
+            d.compose_check(&p, "/etc/passwd", "x").await,
+            Err(ComposeError::NotEditable(_))
+        ));
+        let bad = d
+            .compose_check(&p, &files[0].path, "services:\n\tapi: {}\n")
+            .await
+            .unwrap();
+        assert!(!bad.ok && bad.output.contains("line 2"));
+
+        let edited = files[0].content.replace("1.8.2", "1.8.3");
+        let save = ComposeSave {
+            path: files[0].path.clone(),
+            content: edited.clone(),
+            base_version: files[0].version.clone(),
+        };
+        let saved = d.compose_save(&p, &save).await.unwrap();
+        assert_eq!(saved.file.content, edited);
+        let backup = saved.backup.unwrap();
+        assert!(backup.starts_with("/srv/shop-api/.nem-backup/docker-compose.yml.20"));
+        // Saving again from the old version is refused.
+        assert!(matches!(
+            d.compose_save(&p, &save).await,
+            Err(ComposeError::Changed(_))
+        ));
+
+        let down = d.compose_run(&p, ComposeAction::Down).await.unwrap();
+        assert!(down.output.contains("shop-api-api-1  Removed"));
+        assert_eq!(d.list_containers(true).await.unwrap().len(), 3);
+        let up = d.compose_run(&p, ComposeAction::Up).await.unwrap();
+        assert!(up.output.contains("shop-api-api-1  Started"));
+        let all = d.list_containers(true).await.unwrap();
+        assert_eq!(all.len(), 7);
+        assert!(
+            all.iter()
+                .filter(|c| c.name.starts_with("shop-api"))
+                .all(|c| c.state == ContainerState::Running)
+        );
+    }
+
+    #[test]
+    fn backup_stamps() {
+        assert_eq!(backup_stamp(0), "19700101-000000");
+        assert_eq!(backup_stamp(1_766_150_130), "20251219-131530");
+        assert_eq!(backup_stamp(951_782_400), "20000229-000000");
+    }
 
     #[tokio::test]
     async fn sample_host_lists_running_or_all() {

@@ -49,9 +49,11 @@ interface Props {
   production: boolean;
   groups: ContainerGroup[];
   onOpen: (containerId: string) => void;
+  /** Opens a Compose project's page. */
+  onOpenStack: (project: string) => void;
 }
 
-export function ContainersView({ serverId, production, groups, onOpen }: Props) {
+export function ContainersView({ serverId, production, groups, onOpen, onOpenStack }: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -92,6 +94,7 @@ export function ContainersView({ serverId, production, groups, onOpen }: Props) 
         {
           project: null,
           workingDir: null,
+          configFiles: [],
           running: all.filter((c) => c.state === "running").length,
           containers: visible([...all].sort((a, b) => a.name.localeCompare(b.name))),
         },
@@ -162,6 +165,7 @@ export function ContainersView({ serverId, production, groups, onOpen }: Props) 
             onToggle={toggle}
             onAction={(verb, c) => actions.request(verb, [c])}
             onOpen={onOpen}
+            onOpenStack={onOpenStack}
           />
         ))}
       </div>
@@ -179,9 +183,10 @@ interface GroupProps {
   onToggle: (ids: string[], on: boolean) => void;
   onAction: (verb: Verb, c: ContainerSummary) => void;
   onOpen: (id: string) => void;
+  onOpenStack: (project: string) => void;
 }
 
-function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen }: GroupProps) {
+function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen, onOpenStack }: GroupProps) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
   const ids = group.containers.map((c) => c.id);
@@ -201,7 +206,7 @@ function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen }
             : t("containers.count", { count: group.containers.length })}
         </span>
         {group.project && (
-          <button className="link" type="button">
+          <button className="link" type="button" onClick={() => onOpenStack(group.project!)}>
             {t("containers.openStack")}
           </button>
         )}

@@ -3,6 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { mockInvoke } from "./mock";
 import type {
   AgentKey,
+  ComposeAction,
+  ComposeCheck,
+  ComposeFile,
+  ComposeProject,
+  ComposeRun,
+  ComposeSave,
+  ComposeSaved,
   ContainerAction,
   ContainerDetail,
   ContainerGroup,
@@ -93,6 +100,14 @@ export const api = {
   disconnectNetwork: (serverId: ServerId, network: string, container: string, force: boolean) =>
     call<void>("disconnect_network", { serverId, network, container, force }),
   pruneNetworks: (serverId: ServerId) => call<NetworksRemoved>("prune_networks", { serverId }),
+  listComposeFiles: (serverId: ServerId, project: ComposeProject) =>
+    call<ComposeFile[]>("list_compose_files", { serverId, project }),
+  checkComposeFile: (serverId: ServerId, project: ComposeProject, path: string, content: string) =>
+    call<ComposeCheck>("check_compose_file", { serverId, project, path, content }),
+  saveComposeFile: (serverId: ServerId, project: ComposeProject, save: ComposeSave) =>
+    call<ComposeSaved>("save_compose_file", { serverId, project, save }),
+  runCompose: (serverId: ServerId, project: ComposeProject, action: ComposeAction) =>
+    call<ComposeRun>("run_compose", { serverId, project, action }),
   connectServer: (serverId: ServerId) => call<ServerOverview>("connect_server", { serverId }),
   disconnectServer: (serverId: ServerId) => call<void>("disconnect_server", { serverId }),
   testConnection: (input: ServerInput) => call<ProbeReport>("test_connection", { input }),

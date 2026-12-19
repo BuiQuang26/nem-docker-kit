@@ -225,6 +225,16 @@ impl SshSession {
 
     /// Run a command to completion and collect its output.
     pub async fn exec(&self, command: &str) -> Result<ExecOutput, SshError> {
+        self.exec_with_input(command, None).await
+    }
+
+    /// Like [`exec`](Self::exec), feeding `input` to the command's stdin
+    /// (then closing it). Used to write files without SFTP.
+    pub async fn exec_with_input(
+        &self,
+        command: &str,
+        input: Option<&[u8]>,
+    ) -> Result<ExecOutput, SshError> {
         let mut channel = self
             .handle
             .channel_open_session()
@@ -233,7 +243,17 @@ impl SshSession {
         channel
             .exec(true, command)
             .await
-            .map_err(|e| SshError::Channel(format!("exec {command}: {e}")))?;
+            .map_err(|e| SshError::Channel(format!("exec: {e}")))?;
+        if let Some(input) = input {
+            channel
+                .data(input)
+                .await
+                .map_err(|e| SshError::Channel(format!("stdin: {e}")))?;
+            channel
+                .eof()
+                .await
+                .map_err(|e| SshError::Channel(format!("stdin: {e}")))?;
+        }
 
         let mut out = ExecOutput {
             exit_status: None,

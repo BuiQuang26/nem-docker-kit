@@ -1,15 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "./api/client";
 import type {
   CommandError,
+  ComposeProject,
   ServerId,
   ServerListItem,
   ServerOverview,
   ServerProfile,
 } from "./api/types";
+import { ComposeDetailView } from "./components/ComposeDetail";
+import { ComposeView, type Stack } from "./components/ComposeView";
 import { ContainerDetailView } from "./components/ContainerDetail";
 import { ContainersView } from "./components/ContainersView";
 import { ImageDetailView } from "./components/ImageDetail";
@@ -23,6 +26,7 @@ import { ServerHeader } from "./components/ServerHeader";
 import { Sidebar } from "./components/Sidebar";
 import { VolumeDetailView } from "./components/VolumeDetail";
 import { VolumesView } from "./components/VolumesView";
+import { projectOf } from "./lib/compose";
 
 type DialogState = { mode: "add" } | { mode: "edit"; profile: ServerProfile } | null;
 
@@ -39,12 +43,15 @@ export function App() {
   const [openVolume, setOpenVolume] = useState<string | null>(null);
   /** Network opened from the Networks list (id, or name from a container). */
   const [openNetwork, setOpenNetwork] = useState<string | null>(null);
+  /** Compose project opened from the Compose list (by name). */
+  const [openStack, setOpenStack] = useState<string | null>(null);
   const setTab = (next: Tab) => {
     setTabState(next);
     setOpenContainer(null);
     setOpenImage(null);
     setOpenVolume(null);
     setOpenNetwork(null);
+    setOpenStack(null);
   };
   const showContainer = (id: string) => {
     setTab("containers");
@@ -57,6 +64,10 @@ export function App() {
   const showNetwork = (ref: string) => {
     setTab("networks");
     setOpenNetwork(ref);
+  };
+  const showStack = (name: string) => {
+    setTab("compose");
+    setOpenStack(name);
   };
   const [dialog, setDialog] = useState<DialogState>(null);
 
@@ -103,6 +114,36 @@ export function App() {
     refetchInterval: 60_000,
   });
 
+  // Projects seen this session, by server: a stack stays listed after
+  // `docker compose down` removed its containers, so it can be started again.
+  const [knownStacks, setKnownStacks] = useState<Record<string, Record<string, ComposeProject>>>({});
+  useEffect(() => {
+    if (!serverId || !groups.data) return;
+    const seen = groups.data.map(projectOf).filter((p): p is ComposeProject => p != null);
+    if (seen.length === 0) return;
+    setKnownStacks((all) => {
+      const mine = { ...all[serverId] };
+      let changed = false;
+      for (const p of seen) {
+        if (JSON.stringify(mine[p.name]) !== JSON.stringify(p)) {
+          mine[p.name] = p;
+          changed = true;
+        }
+      }
+      return changed ? { ...all, [serverId]: mine } : all;
+    });
+  }, [serverId, groups.data]);
+  const stackList: Stack[] = (() => {
+    const byName = new Map<string, Stack>();
+    for (const g of groups.data ?? []) {
+      if (g.project) byName.set(g.project, { name: g.project, project: projectOf(g), containers: g.containers });
+    }
+    for (const [name, project] of Object.entries((serverId && knownStacks[serverId]) || {})) {
+      if (!byName.has(name)) byName.set(name, { name, project, containers: [] });
+    }
+    return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  })();
+
   const refreshAll = () => queryClient.invalidateQueries();
   const connect = useMutation({
     mutationFn: (id: ServerId) => api.connectServer(id),
@@ -126,6 +167,7 @@ export function App() {
     setOpenImage(null);
     setOpenVolume(null);
     setOpenNetwork(null);
+    setOpenStack(null);
     connect.reset();
     trustAndConnect.reset();
   };
@@ -148,7 +190,7 @@ export function App() {
   // list, so Edit stays reachable when the server cannot be reached.
   const header = overview.data ?? (listed ? listedOverview(listed) : undefined);
   const info = overview.data?.info;
-  const stacks = groups.data?.filter((g) => g.project != null).length;
+  const stacks = groups.data ? stackList.length : undefined;
   const counts = info
     ? { containers: info.containersTotal, images: info.images, volumes: volumes.data?.length, networks: networks.data?.length, compose: stacks }
     : {};
@@ -207,7 +249,7 @@ export function App() {
               onEdit={() => setDialog({ mode: "edit", profile: overview.data.profile })}
             />
           ) : tab === "overview" && overview.data ? (
-            <OverviewView overview={overview.data} groups={groups.data} onOpen={setTab} />
+            <OverviewView overview={overview.data} groups={groups.data} onOpen={setTab} onOpenStack={showStack} />
           ) : tab === "images" && overview.data ? (
             openImage ? (
               <ImageDetailView
@@ -271,6 +313,30 @@ export function App() {
                 onOpen={setOpenNetwork}
               />
             )
+          ) : tab === "compose" && overview.data ? (
+            groups.error ? (
+              <ErrorBox error={groups.error as unknown} onRetry={() => void groups.refetch()} />
+            ) : !groups.data ? (
+              <p className="empty">{t("loading")}</p>
+            ) : openStack && stackList.some((s) => s.name === openStack) ? (
+              <ComposeDetailView
+                key={openStack}
+                serverId={overview.data.profile.id}
+                serverName={overview.data.profile.name}
+                production={overview.data.profile.production}
+                stack={stackList.find((s) => s.name === openStack)!}
+                onBack={() => setOpenStack(null)}
+                onOpenContainer={showContainer}
+              />
+            ) : (
+              <ComposeView
+                key={overview.data.profile.id}
+                serverId={overview.data.profile.id}
+                production={overview.data.profile.production}
+                stacks={stackList}
+                onOpen={setOpenStack}
+              />
+            )
           ) : tab !== "containers" ? (
             <div className="empty">
               <h2>{t("comingSoon.title")}</h2>
@@ -291,6 +357,7 @@ export function App() {
             />
           ) : groups.data && overview.data ? (
             <ContainersView
+              onOpenStack={showStack}
               serverId={overview.data.profile.id}
               production={overview.data.profile.production}
               groups={groups.data}

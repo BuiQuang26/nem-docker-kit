@@ -21,10 +21,11 @@ pub use http::{Connector, HttpDocker};
 use std::future::Future;
 
 use nem_core::{
-    ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
-    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
-    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerInfo, VolumeCreate,
-    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
+    ComposeSaved, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
+    DockerEvent, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect,
+    NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerInfo,
+    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +36,72 @@ pub enum DockerError {
     Api { status: u16, message: String },
     #[error("unexpected response from Docker: {0}")]
     Parse(#[from] serde_json::Error),
+}
+
+/// Errors of the Compose calls, which run the `docker compose` CLI and
+/// shell commands on the host rather than the Engine API.
+#[derive(Debug, thiserror::Error)]
+pub enum ComposeError {
+    /// The SSH channel failed.
+    #[error("transport error: {0}")]
+    Transport(String),
+    /// Compose rejected the edited file; the text is what it said.
+    #[error("Compose rejected the file: {0}")]
+    Invalid(String),
+    /// The file changed on the server since the UI read it.
+    #[error("{0} changed on the server since it was opened")]
+    Changed(String),
+    /// A path the project does not own, or a bad project name.
+    #[error("not a file of this project: {0}")]
+    NotEditable(String),
+    /// A shell step failed (permission denied, missing directory…).
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Compose projects on one host: their files and `docker compose` runs.
+pub trait ComposeApi: Send + Sync {
+    /// The project's Compose files, then its `.env` (which may not exist).
+    fn compose_files(
+        &self,
+        project: &ComposeProject,
+    ) -> impl Future<Output = Result<Vec<ComposeFile>, ComposeError>> + Send;
+
+    /// `docker compose config` with `content` in place of the file at `path`.
+    fn compose_check(
+        &self,
+        project: &ComposeProject,
+        path: &str,
+        content: &str,
+    ) -> impl Future<Output = Result<ComposeCheck, ComposeError>> + Send;
+
+    /// Check, back up the current file, then replace it.
+    fn compose_save(
+        &self,
+        project: &ComposeProject,
+        save: &ComposeSave,
+    ) -> impl Future<Output = Result<ComposeSaved, ComposeError>> + Send;
+
+    /// Run `docker compose <action>` in the project directory.
+    fn compose_run(
+        &self,
+        project: &ComposeProject,
+        action: ComposeAction,
+    ) -> impl Future<Output = Result<ComposeRun, ComposeError>> + Send;
+}
+
+/// Checks done before any Compose call reaches a host.
+pub fn check_compose_target(
+    project: &ComposeProject,
+    path: Option<&str>,
+) -> Result<(), ComposeError> {
+    project
+        .validate()
+        .map_err(|field| ComposeError::NotEditable(format!("invalid {field}")))?;
+    match path {
+        Some(p) if !project.is_editable(p) => Err(ComposeError::NotEditable(p.to_owned())),
+        _ => Ok(()),
+    }
 }
 
 pub trait DockerApi: Send + Sync {

@@ -4,6 +4,14 @@
 import type {
   AgentKey,
   CommandError,
+  ComposeAction,
+  ComposeCheck,
+  ComposeFile,
+  ComposeFileKind,
+  ComposeProject,
+  ComposeRun,
+  ComposeSave,
+  ComposeSaved,
   ConnectionState,
   ContainerAction,
   ContainerDetail,
@@ -109,7 +117,14 @@ function c(
       publicPort,
       protocol: "tcp",
     })),
-    compose: compose ? { project: compose[0], service: compose[1], workingDir: compose[2] } : null,
+    compose: compose
+      ? {
+          project: compose[0],
+          service: compose[1],
+          workingDir: compose[2],
+          configFiles: [`${compose[2]}/${compose[0] === "shop-api" ? "docker-compose.yml" : "compose.yml"}`],
+        }
+      : null,
     stats: stats
       ? { cpuPercent: stats[0], memUsedBytes: stats[1] * MB, memLimitBytes: stats[2] * MB }
       : null,
@@ -888,6 +903,7 @@ function groupByCompose(containers: ContainerSummary[]): ContainerGroup[] {
     return {
       project,
       workingDir: cs.find((x) => x.compose?.workingDir)?.compose?.workingDir ?? null,
+      configFiles: cs.find((x) => x.compose?.configFiles.length)?.compose?.configFiles ?? [],
       running: cs.filter((x) => x.state === "running").length,
       containers: cs,
     };
@@ -1005,6 +1021,226 @@ const sshConfigHosts: SshConfigHost[] = [
   { alias: "prod-api", hostName: "10.0.1.12", user: "deploy", port: 22, identityFile: "~/.ssh/prod_ed25519", proxyJump: null },
   { alias: "staging", hostName: "staging.example.com", user: "deploy", port: null, identityFile: null, proxyJump: "bastion@jump.example.com:22" },
 ];
+
+
+// ---- Compose (same sample files and rules as the Rust mock) ----
+
+const SHOP_API_COMPOSE = `services:
+  api:
+    image: ghcr.io/nem/shop-api:1.8.2
+    env_file: .env
+    ports: ["8080:80"]
+    volumes:
+      - uploads:/app/uploads
+    depends_on: [redis]
+  worker:
+    image: ghcr.io/nem/shop-api:1.8.2
+    command: ["worker"]
+    env_file: .env
+    volumes:
+      - uploads:/app/uploads:ro
+  redis:
+    image: redis:7.4-alpine
+    volumes:
+      - redis-data:/data
+  nginx:
+    image: nginx:1.27
+    ports: ["80:80", "443:443"]
+    networks: [default, proxy]
+
+volumes:
+  uploads: {}
+  redis-data: {}
+
+networks:
+  proxy:
+    external: true
+`;
+
+const SHOP_API_ENV = "# Read by api and worker\nAPP_ENV=production\nREDIS_URL=redis://redis:6379/0\nLOG_LEVEL=info\n";
+
+const MONITORING_COMPOSE = `services:
+  prometheus:
+    image: prom/prometheus:v2.54
+    ports: ["9090:9090"]
+    volumes:
+      - prometheus-data:/prometheus
+  grafana:
+    image: grafana/grafana:11.2
+    ports: ["3000:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+    networks: [default, proxy]
+
+volumes:
+  prometheus-data: {}
+  grafana-data: {}
+
+networks:
+  proxy:
+    external: true
+`;
+
+const composeFiles: Record<string, Map<string, string>> = {
+  "prod-api-01": new Map([
+    ["/srv/shop-api/docker-compose.yml", SHOP_API_COMPOSE],
+    ["/srv/shop-api/.env", SHOP_API_ENV],
+    ["/opt/monitoring/compose.yml", MONITORING_COMPOSE],
+  ]),
+};
+/** Containers a `down` took away, by host and project; `up` brings them back. */
+const composeDown: Record<string, Map<string, ContainerSummary[]>> = {};
+
+const filesOf = (id: string) => (composeFiles[id] ??= new Map());
+
+function contentVersion(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return `${text.length.toString(16)}-${h.toString(16).padStart(8, "0")}`;
+}
+
+const envPath = (p: ComposeProject) => `${p.workingDir.replace(/\/+$/, "")}/.env`;
+const kindOf = (p: ComposeProject, path: string): ComposeFileKind => (path === envPath(p) ? "env" : "config");
+
+function checkTarget(p: ComposeProject, path?: string) {
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(p.name)) throw fail("composeNotEditable", "not a file of this project: invalid project");
+  if (path !== undefined && path !== envPath(p) && !p.configFiles.includes(path))
+    throw fail("composeNotEditable", `not a file of this project: ${path}`);
+}
+
+function composeProblem(content: string, kind: ComposeFileKind): string | null {
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const body = line.trim();
+    if (!body || body.startsWith("#")) continue;
+    if (kind === "env") {
+      const key = body.split("=")[0];
+      if (!body.includes("=") || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
+        return `failed to read .env: line ${i + 1}: unexpected character in variable name ${JSON.stringify(body)}`;
+    } else {
+      if (/^ *\t/.test(line)) return `yaml: line ${i + 1}: found character that cannot start any token`;
+      if (!body.startsWith("-") && !body.includes(":")) return `yaml: line ${i + 1}: could not find expected ':'`;
+    }
+  }
+  if (kind === "config" && !lines.some((l) => l.startsWith("services:")))
+    return "no service is defined: the file has no top-level `services:`";
+  return null;
+}
+
+function fileOf(id: string, p: ComposeProject, path: string): ComposeFile {
+  const content = filesOf(id).get(path);
+  return {
+    path,
+    kind: kindOf(p, path),
+    exists: content !== undefined,
+    content: content ?? "",
+    version: contentVersion(content ?? ""),
+  };
+}
+
+function composeFileList(id: string, p: ComposeProject): ComposeFile[] {
+  checkTarget(p);
+  const files = p.configFiles.map((path) => {
+    const f = fileOf(id, p, path);
+    if (!f.exists) throw fail("composeFailed", `${path}: no such file`);
+    return f;
+  });
+  if (!files.length) throw fail("composeFailed", `no Compose file in ${p.workingDir}`);
+  return [...files, fileOf(id, p, envPath(p))];
+}
+
+function composeCheck(p: ComposeProject, path: string, content: string): ComposeCheck {
+  checkTarget(p, path);
+  const problem = composeProblem(content, kindOf(p, path));
+  return { ok: problem == null, output: problem ?? "" };
+}
+
+function stamp(d: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}${two(d.getUTCMonth() + 1)}${two(d.getUTCDate())}-${two(d.getUTCHours())}${two(d.getUTCMinutes())}${two(d.getUTCSeconds())}`;
+}
+
+function composeSave(id: string, p: ComposeProject, save: ComposeSave): ComposeSaved {
+  checkTarget(p, save.path);
+  if (fileOf(id, p, save.path).version !== save.baseVersion)
+    throw fail("composeChanged", `${save.path} changed on the server since it was opened`);
+  const problem = composeProblem(save.content, kindOf(p, save.path));
+  if (problem) throw fail("composeInvalid", problem);
+  const files = filesOf(id);
+  const old = files.get(save.path);
+  let backup: string | null = null;
+  if (old !== undefined) {
+    const cut = save.path.lastIndexOf("/");
+    backup = `${save.path.slice(0, cut)}/.nem-backup/${save.path.slice(cut + 1)}.${stamp(new Date())}`;
+    files.set(backup, old);
+  }
+  files.set(save.path, save.content);
+  return { file: fileOf(id, p, save.path), backup };
+}
+
+const ACTION_ARGS: Record<ComposeAction, string> = {
+  up: "up -d",
+  pull: "pull",
+  restart: "restart",
+  stop: "stop",
+  down: "down",
+};
+
+async function composeRun(id: string, p: ComposeProject, action: ComposeAction): Promise<ComposeRun> {
+  checkTarget(p);
+  const started = Date.now();
+  // Pulls and starts take a moment on a real host.
+  await new Promise((r) => setTimeout(r, action === "pull" ? 1500 : 700));
+  const host = hosts[id];
+  const ours = (ct: ContainerSummary) => ct.compose?.project === p.name;
+  const lines: string[] = [];
+  const down = (composeDown[id] ??= new Map());
+  if (action === "up" && down.has(p.name)) {
+    for (const ct of down.get(p.name)!) {
+      ct.state = "created";
+      lines.push(` Container ${ct.name}  Created`);
+      host.containers.push(ct);
+    }
+    down.delete(p.name);
+  }
+  if (action === "down") {
+    const gone = host.containers.filter(ours);
+    host.containers = host.containers.filter((ct) => !ours(ct));
+    for (const ct of gone) lines.push(` Container ${ct.name}  Stopped`, ` Container ${ct.name}  Removed`);
+    if (gone.length) down.set(p.name, gone);
+  }
+  for (const ct of host.containers.filter(ours).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (action === "pull") lines.push(` ${ct.compose?.service ?? ct.name} Pulled`);
+    if (action === "up" && ct.state === "running") lines.push(` Container ${ct.name}  Running`);
+    else if (action === "up" || action === "restart") {
+      ct.state = "running";
+      ct.status = "Up 1 second";
+      ct.exitCode = null;
+      ct.stats ??= { cpuPercent: 0.5, memUsedBytes: 32 * MB, memLimitBytes: 1024 * MB };
+      lines.push(` Container ${ct.name}  Started`);
+    } else if (action === "stop") {
+      ct.state = "exited";
+      ct.status = "Exited (0) 1 second ago";
+      ct.exitCode = 0;
+      ct.stats = null;
+      lines.push(` Container ${ct.name}  Stopped`);
+    }
+  }
+  host.info.containersTotal = host.containers.length;
+  host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
+  if (!lines.length) lines.push(`no container found for project "${p.name}"`);
+  return {
+    action,
+    command: `docker compose ${ACTION_ARGS[action]}`,
+    ok: true,
+    exitCode: 0,
+    output: lines.join("\n") + "\n",
+    truncated: false,
+    durationMs: Date.now() - started,
+    finishedAt: Math.floor(Date.now() / 1000),
+  };
+}
 
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   await new Promise((r) => setTimeout(r, 120)); // feel a little like a network
@@ -1124,6 +1360,25 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           return undefined as T;
         default:
           return pruneNetworks(p.id) as T;
+      }
+    }
+    case "list_compose_files":
+    case "check_compose_file":
+    case "save_compose_file":
+    case "run_compose": {
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (!hosts[p.id] || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
+      const project = args!.project as ComposeProject;
+      switch (cmd) {
+        case "list_compose_files":
+          return composeFileList(p.id, project) as T;
+        case "check_compose_file":
+          return composeCheck(project, args!.path as string, args!.content as string) as T;
+        case "save_compose_file":
+          return composeSave(p.id, project, args!.save as ComposeSave) as T;
+        default:
+          return (await composeRun(p.id, project, args!.action as ComposeAction)) as T;
       }
     }
     case "container_action":
@@ -1264,6 +1519,8 @@ function inspectOf(t: ContainerSummary, nets: MockNetwork[]): ContainerDetail {
     labels["com.docker.compose.project"] = t.compose.project;
     if (t.compose.service) labels["com.docker.compose.service"] = t.compose.service;
     if (t.compose.workingDir) labels["com.docker.compose.project.working_dir"] = t.compose.workingDir;
+    if (t.compose.configFiles.length)
+      labels["com.docker.compose.project.config_files"] = t.compose.configFiles.join(",");
   }
   const detail: Omit<ContainerDetail, "raw"> = {
     id: t.id,

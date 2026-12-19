@@ -4,14 +4,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nem_core::{
-    ActiveTransport, AuthMethod, ConnectionState, ContainerAction, ContainerDetail, ContainerStats,
-    ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
-    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
-    NetworksRemoved, PullResult, ServerId, ServerInfo, ServerProfile, TransportPreference,
-    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ActiveTransport, AuthMethod, ComposeAction, ComposeCheck, ComposeFile, ComposeProject,
+    ComposeRun, ComposeSave, ComposeSaved, ConnectionState, ContainerAction, ContainerDetail,
+    ContainerStats, ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageDetail, ImageSummary,
+    ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
+    NetworkSummary, NetworksRemoved, PullResult, ServerId, ServerInfo, ServerProfile,
+    TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
-use nem_docker::{DockerApi, DockerError};
+use nem_docker::{ComposeApi, DockerApi, DockerError};
 use nem_remote::{HostKeyPolicy, ProbeReport, RemoteHost};
 use nem_secrets::{KeychainStore, MemorySecretStore, SecretKey, SecretStore};
 use nem_ssh::{HostKeyCheck, SshAuth};
@@ -244,6 +245,50 @@ impl Backend {
             Self::Mock(m) => m.prune_networks().await,
             Self::Remote(r) => r.prune_networks().await,
         }
+    }
+
+    pub async fn compose_files(
+        &self,
+        project: &ComposeProject,
+    ) -> Result<Vec<ComposeFile>, CommandError> {
+        Ok(match self {
+            Self::Mock(m) => m.compose_files(project).await,
+            Self::Remote(r) => r.compose_files(project).await,
+        }?)
+    }
+
+    pub async fn compose_check(
+        &self,
+        project: &ComposeProject,
+        path: &str,
+        content: &str,
+    ) -> Result<ComposeCheck, CommandError> {
+        Ok(match self {
+            Self::Mock(m) => m.compose_check(project, path, content).await,
+            Self::Remote(r) => r.compose_check(project, path, content).await,
+        }?)
+    }
+
+    pub async fn compose_save(
+        &self,
+        project: &ComposeProject,
+        save: &ComposeSave,
+    ) -> Result<ComposeSaved, CommandError> {
+        Ok(match self {
+            Self::Mock(m) => m.compose_save(project, save).await,
+            Self::Remote(r) => r.compose_save(project, save).await,
+        }?)
+    }
+
+    pub async fn compose_run(
+        &self,
+        project: &ComposeProject,
+        action: ComposeAction,
+    ) -> Result<ComposeRun, CommandError> {
+        Ok(match self {
+            Self::Mock(m) => m.compose_run(project, action).await,
+            Self::Remote(r) => r.compose_run(project, action).await,
+        }?)
     }
 
     pub async fn host_stats(&self) -> Result<HostStats, CommandError> {

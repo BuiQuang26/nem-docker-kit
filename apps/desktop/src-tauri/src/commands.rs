@@ -1,11 +1,12 @@
 //! Tauri commands. Names and payloads mirror `src/api/types.ts`.
 
 use nem_core::{
-    ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerStats, DiskUsage,
-    DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
-    ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage,
-    VolumesRemoved, group_by_compose, is_valid_volume_name,
+    ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
+    ComposeSaved, ConnectionState, ContainerAction, ContainerDetail, ContainerGroup,
+    ContainerStats, DiskUsage, DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
+    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
+    NetworksRemoved, PullResult, ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail,
+    VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose, is_valid_volume_name,
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
@@ -342,6 +343,86 @@ pub async fn prune_networks(
     state.profile(&server_id)?;
     tracing::info!(server = %server_id, "prune networks");
     Ok(state.backend(&server_id).await?.prune_networks().await?)
+}
+
+/// Largest file the editor sends back (the same cap as when reading).
+const MAX_COMPOSE_FILE: usize = 1024 * 1024;
+
+#[tauri::command]
+pub async fn list_compose_files(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    project: ComposeProject,
+) -> Result<Vec<ComposeFile>, CommandError> {
+    state.profile(&server_id)?;
+    state
+        .backend(&server_id)
+        .await?
+        .compose_files(&project)
+        .await
+}
+
+#[tauri::command]
+pub async fn check_compose_file(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    project: ComposeProject,
+    path: String,
+    content: String,
+) -> Result<ComposeCheck, CommandError> {
+    state.profile(&server_id)?;
+    if content.len() > MAX_COMPOSE_FILE {
+        return Err(CommandError::invalid("content", "file too large"));
+    }
+    state
+        .backend(&server_id)
+        .await?
+        .compose_check(&project, &path, &content)
+        .await
+}
+
+#[tauri::command]
+pub async fn save_compose_file(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    project: ComposeProject,
+    save: ComposeSave,
+) -> Result<ComposeSaved, CommandError> {
+    save_compose_file_impl(&state, &server_id, &project, &save).await
+}
+
+pub(crate) async fn save_compose_file_impl(
+    state: &AppState,
+    server_id: &ServerId,
+    project: &ComposeProject,
+    save: &ComposeSave,
+) -> Result<ComposeSaved, CommandError> {
+    state.profile(server_id)?;
+    if save.content.len() > MAX_COMPOSE_FILE {
+        return Err(CommandError::invalid("content", "file too large"));
+    }
+    tracing::info!(server = %server_id, project = %project.name, path = %save.path, "save compose file");
+    state
+        .backend(server_id)
+        .await?
+        .compose_save(project, save)
+        .await
+}
+
+#[tauri::command]
+pub async fn run_compose(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    project: ComposeProject,
+    action: ComposeAction,
+) -> Result<ComposeRun, CommandError> {
+    state.profile(&server_id)?;
+    tracing::info!(server = %server_id, project = %project.name, ?action, "compose");
+    state
+        .backend(&server_id)
+        .await?
+        .compose_run(&project, action)
+        .await
 }
 
 #[tauri::command]
@@ -1010,6 +1091,87 @@ mod tests {
         assert_eq!(after.len(), vols.len() - 2);
     }
 
+    /// The Compose project of a group, as the UI builds it.
+    fn project_of(groups: &[ContainerGroup], name: &str) -> ComposeProject {
+        let g = groups
+            .iter()
+            .find(|g| g.project.as_deref() == Some(name))
+            .expect("project listed");
+        ComposeProject {
+            name: name.into(),
+            working_dir: g.working_dir.clone().expect("working dir label"),
+            config_files: g.config_files.clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn compose_commands_on_a_demo_server() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        let groups = list_container_groups_impl(&state, &id).await.unwrap();
+        let project = project_of(&groups, "shop-api");
+        assert_eq!(project.config_files, ["/srv/shop-api/docker-compose.yml"]);
+        let backend = state.backend(&id).await.unwrap();
+        let files = backend.compose_files(&project).await.unwrap();
+        let compose = &files[0];
+
+        // Outside the project, or a name that is not a Compose name.
+        let err = backend
+            .compose_check(&project, "/etc/hosts", "x")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "composeNotEditable");
+        let odd = ComposeProject {
+            name: "x; rm -rf /".into(),
+            ..project.clone()
+        };
+        assert_eq!(
+            backend.compose_files(&odd).await.unwrap_err().code,
+            "composeNotEditable"
+        );
+
+        let bad = ComposeSave {
+            path: compose.path.clone(),
+            content: "services:\n\tapi: {}\n".into(),
+            base_version: compose.version.clone(),
+        };
+        let err = save_compose_file_impl(&state, &id, &project, &bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "composeInvalid");
+        assert!(err.message.starts_with("yaml: line 2"), "{}", err.message);
+
+        let stale = ComposeSave {
+            content: format!("{}# note\n", compose.content),
+            base_version: "old".into(),
+            ..bad.clone()
+        };
+        let err = save_compose_file_impl(&state, &id, &project, &stale)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "composeChanged");
+
+        let saved = save_compose_file_impl(
+            &state,
+            &id,
+            &project,
+            &ComposeSave {
+                base_version: compose.version.clone(),
+                ..stale
+            },
+        )
+        .await
+        .unwrap();
+        assert!(saved.backup.is_some());
+
+        let run = backend
+            .compose_run(&project, ComposeAction::Stop)
+            .await
+            .unwrap();
+        assert!(run.ok);
+        assert_eq!(run.command, "docker compose stop");
+    }
+
     #[tokio::test]
     async fn network_commands_on_a_demo_server() {
         let state = demo();
@@ -1663,5 +1825,154 @@ mod tests {
             state.connect(&p.id).await.unwrap_err().code,
             "hostKeyChanged"
         );
+    }
+
+    /// Edits and runs the sample stack on the local test host, then puts
+    /// its files and containers back as they were.
+    #[tokio::test]
+    #[ignore = "needs ./dev/test-server/up.sh"]
+    async fn compose_calls_against_local_test_server() {
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+        let backend = state.backend(&id).await.unwrap();
+        let groups = list_container_groups_impl(&state, &id).await.unwrap();
+        let project = project_of(&groups, "shop-api");
+        assert_eq!(project.working_dir, "/home/deploy/shop-api");
+        assert_eq!(project.config_files, ["/home/deploy/shop-api/compose.yml"]);
+
+        let files = backend.compose_files(&project).await.unwrap();
+        assert_eq!(files.len(), 2);
+        let (compose, env) = (files[0].clone(), files[1].clone());
+        assert_eq!(env.kind, nem_core::ComposeFileKind::Env);
+        assert!(env.exists && env.content.contains("WEB_PORT=8080"));
+
+        // `docker compose config` on an edit, without touching the file.
+        let check = backend
+            .compose_check(&project, &compose.path, "services:\n  web:\n\timage: x\n")
+            .await
+            .unwrap();
+        assert!(!check.ok);
+        // Compose's message names the real file, not the temporary copy.
+        assert!(
+            check.output.contains("/home/deploy/shop-api/compose.yml")
+                && !check.output.contains(".nem-edit-"),
+            "{}",
+            check.output
+        );
+        let check = backend
+            .compose_check(&project, &env.path, "WEB_PORT=9000\n")
+            .await
+            .unwrap();
+        assert!(check.ok, "{}", check.output);
+
+        // A rejected save leaves the file as it was.
+        let err = save_compose_file_impl(
+            &state,
+            &id,
+            &project,
+            &ComposeSave {
+                path: compose.path.clone(),
+                content: "services: [\n".into(),
+                base_version: compose.version.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "composeInvalid");
+        assert_eq!(backend.compose_files(&project).await.unwrap()[0], compose);
+
+        // New port through .env, then `up -d` applies it.
+        let saved = save_compose_file_impl(
+            &state,
+            &id,
+            &project,
+            &ComposeSave {
+                path: env.path.clone(),
+                content: env.content.replace("8080", "8081"),
+                base_version: env.version.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let backup = saved.backup.clone().expect("backup of the old .env");
+        assert!(
+            backup.starts_with("/home/deploy/shop-api/.nem-backup/.env."),
+            "{backup}"
+        );
+        let run = backend
+            .compose_run(&project, ComposeAction::Up)
+            .await
+            .unwrap();
+        assert!(run.ok, "{}", run.output);
+        let web_port = |cs: &[nem_core::ContainerSummary]| {
+            cs.iter()
+                .find(|c| c.name == "shop-api-web-1")
+                .and_then(|c| c.ports.iter().find_map(|p| p.public_port))
+        };
+        assert_eq!(
+            web_port(&backend.list_containers(true).await.unwrap()),
+            Some(8081)
+        );
+        // The .env keeps its private mode after the move.
+        let mode = backend_exec(&backend, "stat -c %a /home/deploy/shop-api/.env").await;
+        assert_eq!(mode, "600");
+
+        // Down removes the containers; up brings them back.
+        let down = backend
+            .compose_run(&project, ComposeAction::Down)
+            .await
+            .unwrap();
+        assert!(down.ok, "{}", down.output);
+        let left = backend.list_containers(true).await.unwrap();
+        assert!(!left.iter().any(|c| c.name.starts_with("shop-api-")));
+
+        // Put things back.
+        save_compose_file_impl(
+            &state,
+            &id,
+            &project,
+            &ComposeSave {
+                path: env.path.clone(),
+                content: env.content.clone(),
+                base_version: saved.file.version.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let up = backend
+            .compose_run(&project, ComposeAction::Up)
+            .await
+            .unwrap();
+        assert!(up.ok, "{}", up.output);
+        assert_eq!(
+            web_port(&backend.list_containers(true).await.unwrap()),
+            Some(8080)
+        );
+
+        let failed = backend
+            .compose_run(
+                &ComposeProject {
+                    working_dir: "/home/deploy/nowhere".into(),
+                    ..project.clone()
+                },
+                ComposeAction::Pull,
+            )
+            .await
+            .unwrap();
+        assert!(!failed.ok);
+        assert!(failed.output.contains("nowhere"), "{}", failed.output);
+    }
+
+    async fn backend_exec(backend: &crate::state::Backend, cmd: &str) -> String {
+        match backend {
+            crate::state::Backend::Remote(r) => {
+                r.session().exec(cmd).await.unwrap().stdout_trimmed()
+            }
+            crate::state::Backend::Mock(_) => unreachable!("real host only"),
+        }
     }
 }

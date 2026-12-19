@@ -86,6 +86,25 @@ impl From<nem_docker::DockerError> for CommandError {
     }
 }
 
+impl From<nem_docker::ComposeError> for CommandError {
+    fn from(e: nem_docker::ComposeError) -> Self {
+        use nem_docker::ComposeError as C;
+        let code = match &e {
+            C::Transport(_) => "ssh",
+            C::Invalid(_) => "composeInvalid",
+            C::Changed(_) => "composeChanged",
+            C::NotEditable(_) => "composeNotEditable",
+            C::Failed(_) => "composeFailed",
+        };
+        // Compose's own words, without our prefix: the UI shows them as is.
+        let message = match e {
+            C::Invalid(m) | C::Failed(m) => m,
+            other => other.to_string(),
+        };
+        Self::new(code, message)
+    }
+}
+
 impl From<nem_remote::RemoteError> for CommandError {
     fn from(e: nem_remote::RemoteError) -> Self {
         use nem_remote::RemoteError as R;

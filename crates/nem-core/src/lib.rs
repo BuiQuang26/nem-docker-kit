@@ -13,7 +13,12 @@ pub mod network;
 pub mod server;
 pub mod volume;
 
-pub use compose::{ContainerGroup, group_by_compose};
+pub use compose::{
+    BACKUP_DIR, ComposeAction, ComposeCheck, ComposeFile, ComposeFileKind, ComposeProject,
+    ComposeRun, ComposeSave, ComposeSaved, ContainerGroup, DEFAULT_COMPOSE_FILES, content_version,
+    file_name, group_by_compose, is_clean_absolute_path, is_valid_project_name, join_path,
+    tail_output,
+};
 pub use container::{
     ComposeRef, ContainerNetwork, ContainerState, ContainerSummary, PortMapping, StatsSnapshot,
     VolumeMount,

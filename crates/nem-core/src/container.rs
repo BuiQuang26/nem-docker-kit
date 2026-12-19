@@ -51,12 +51,16 @@ pub struct ComposeRef {
     pub project: String,
     pub service: Option<String>,
     pub working_dir: Option<String>,
+    /// Compose files the project was started from (absolute paths).
+    #[serde(default)]
+    pub config_files: Vec<String>,
 }
 
 impl ComposeRef {
     pub const PROJECT_LABEL: &'static str = "com.docker.compose.project";
     pub const SERVICE_LABEL: &'static str = "com.docker.compose.service";
     pub const WORKING_DIR_LABEL: &'static str = "com.docker.compose.project.working_dir";
+    pub const CONFIG_FILES_LABEL: &'static str = "com.docker.compose.project.config_files";
 
     pub fn from_labels(labels: &BTreeMap<String, String>) -> Option<Self> {
         let project = labels.get(Self::PROJECT_LABEL)?.clone();
@@ -64,6 +68,17 @@ impl ComposeRef {
             project,
             service: labels.get(Self::SERVICE_LABEL).cloned(),
             working_dir: labels.get(Self::WORKING_DIR_LABEL).cloned(),
+            // Comma-separated; Compose writes the absolute paths.
+            config_files: labels
+                .get(Self::CONFIG_FILES_LABEL)
+                .map(|v| {
+                    v.split(',')
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }
@@ -165,6 +180,16 @@ mod tests {
         assert_eq!(c.project, "shop-api");
         assert_eq!(c.service.as_deref(), Some("api"));
         assert_eq!(c.working_dir, None);
+        assert!(c.config_files.is_empty());
+        labels.insert(
+            ComposeRef::CONFIG_FILES_LABEL.into(),
+            "/srv/a/compose.yml, /srv/a/compose.prod.yml".into(),
+        );
+        let c = ComposeRef::from_labels(&labels).unwrap();
+        assert_eq!(
+            c.config_files,
+            ["/srv/a/compose.yml", "/srv/a/compose.prod.yml"]
+        );
     }
 
     #[test]

@@ -144,6 +144,8 @@ export interface ComposeRef {
   project: string;
   service: string | null;
   workingDir: string | null;
+  /** Compose files the project was started from (absolute paths). */
+  configFiles: string[];
 }
 
 export interface StatsSnapshot {
@@ -189,6 +191,7 @@ export interface VolumeMount {
 export interface ContainerGroup {
   project: string | null;
   workingDir: string | null;
+  configFiles: string[];
   running: number;
   containers: ContainerSummary[];
 }
@@ -478,4 +481,56 @@ export interface NetworkConnect {
 
 export interface NetworksRemoved {
   deleted: string[];
+}
+
+/** A Compose project as commands address it. */
+export interface ComposeProject {
+  name: string;
+  workingDir: string;
+  /** Empty when the labels did not say: Compose finds the file itself. */
+  configFiles: string[];
+}
+
+export type ComposeAction = "up" | "pull" | "restart" | "stop" | "down";
+
+export interface ComposeRun {
+  action: ComposeAction;
+  /** As a user would type it, e.g. `docker compose up -d`. */
+  command: string;
+  ok: boolean;
+  exitCode: number | null;
+  output: string;
+  /** Only the end of a long output is kept. */
+  truncated: boolean;
+  durationMs: number;
+  finishedAt: number;
+}
+
+export type ComposeFileKind = "config" | "env";
+
+export interface ComposeFile {
+  path: string;
+  kind: ComposeFileKind;
+  /** false: a `.env` not created yet. */
+  exists: boolean;
+  content: string;
+  /** Sent back on save so a file changed on the server is not overwritten. */
+  version: string;
+}
+
+export interface ComposeSave {
+  path: string;
+  content: string;
+  baseVersion: string;
+}
+
+export interface ComposeSaved {
+  file: ComposeFile;
+  /** Copy of the previous content; null for a new file. */
+  backup: string | null;
+}
+
+export interface ComposeCheck {
+  ok: boolean;
+  output: string;
 }

@@ -9,7 +9,20 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done
 
-docker compose -f /seed/compose.yml up -d
+# The sample stack lives in deploy's home so the app can edit its files.
+# Seeding resets them (and drops the app's backups).
+dir=/home/deploy/shop-api
+cur=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' shop-api-web-1 2>/dev/null || true)
+if [ -n "$cur" ] && [ "$cur" != "$dir" ]; then
+  docker compose -p shop-api down
+fi
+rm -rf "$dir/.nem-backup"
+install -d -o deploy -g deploy "$dir"
+install -m 644 -o deploy -g deploy /seed/compose.yml "$dir/compose.yml"
+printf '# Read by compose.yml\nWEB_PORT=8080\n' > "$dir/.env"
+chown deploy:deploy "$dir/.env"
+chmod 600 "$dir/.env"
+docker compose -f "$dir/compose.yml" up -d
 
 # A standalone container that failed, like a broken nightly job.
 docker rm -f backup-nightly >/dev/null 2>&1 || true

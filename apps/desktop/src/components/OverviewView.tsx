@@ -22,9 +22,11 @@ interface Props {
   /** Shared with the Containers tab (same query). */
   groups: ContainerGroup[] | undefined;
   onOpen: (tab: Tab) => void;
+  /** Opens one Compose project's page. */
+  onOpenStack: (project: string) => void;
 }
 
-export function OverviewView({ overview, groups, onOpen }: Props) {
+export function OverviewView({ overview, groups, onOpen, onOpenStack }: Props) {
   const id = overview.profile.id;
 
   // Host load changes fast; the rest is slower, and /system/df is expensive
@@ -68,7 +70,7 @@ export function OverviewView({ overview, groups, onOpen }: Props) {
             error={disk.error}
             onRefresh={() => void disk.refetch()}
           />
-          <ComposeSection groups={groups} onOpen={() => onOpen("compose")} />
+          <ComposeSection groups={groups} onOpen={() => onOpen("compose")} onOpenStack={onOpenStack} />
         </div>
         <div className="ov-side">
           <EventsSection
@@ -380,7 +382,15 @@ function LegendRow({
 
 // ---------- compose stacks ----------
 
-function ComposeSection({ groups, onOpen }: { groups?: ContainerGroup[]; onOpen: () => void }) {
+function ComposeSection({
+  groups,
+  onOpen,
+  onOpenStack,
+}: {
+  groups?: ContainerGroup[];
+  onOpen: () => void;
+  onOpenStack: (project: string) => void;
+}) {
   const { t, i18n } = useTranslation();
   const stacks = groups?.filter((g) => g.project != null) ?? [];
   return (
@@ -404,7 +414,12 @@ function ComposeSection({ groups, onOpen }: { groups?: ContainerGroup[]; onOpen:
             const bad = g.containers.find((c) => c.state !== "running");
             const tone = g.running === total ? "ok" : g.containers.some(isError) ? "danger" : "warn";
             return (
-              <button key={g.project} type="button" className={`stack-card tone-${tone}`} onClick={onOpen}>
+              <button
+                key={g.project}
+                type="button"
+                className={`stack-card tone-${tone}`}
+                onClick={() => onOpenStack(g.project!)}
+              >
                 <span className="stack-name">{g.project}</span>
                 <span className={`small ${tone}-text`}>
                   {t("overview.stackRunning", { running: g.running, total })}

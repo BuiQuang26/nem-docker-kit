@@ -123,7 +123,11 @@
     "storage": "Could not save the data.",
     "dockerNotFound": "Docker cannot find this object (it may have been removed).",
     "dockerConflict": "Docker refused: the object is not in a state that allows it.",
-    "dockerForbidden": "Docker does not allow this (for example a built-in network, or running containers attached)."
+    "dockerForbidden": "Docker does not allow this (for example a built-in network, or running containers attached).",
+    "composeInvalid": "Compose says the file is not valid.",
+    "composeChanged": "The file was changed on the server after you opened it.",
+    "composeNotEditable": "This file is not part of the project.",
+    "composeFailed": "The command failed on the server."
   },
   "comingSoon": {
     "title": "In progress",
@@ -827,5 +831,120 @@
       "ipRange": "IP range",
       "ipamDriver": "IPAM driver"
     }
+  },
+  "compose": {
+    "filterLabel": "Filter stacks",
+    "filterPlaceholder": "Filter by name, service, folder…",
+    "chips": {
+      "all": "All",
+      "running": "Running",
+      "attention": "Needs a look",
+      "stopped": "Stopped"
+    },
+    "listTitle": "Compose projects on this server",
+    "summary_one": "{{count}} project",
+    "summary_other": "{{count}} projects",
+    "none": "No Compose projects on this server yet.",
+    "noneHelp": "A project shows here once docker compose has started containers (read from their labels).",
+    "empty": "No project matches the filter.",
+    "cols": {
+      "name": "Project",
+      "status": "Status",
+      "services": "Services",
+      "files": "Folder · files"
+    },
+    "defaultFile": "default file",
+    "noDir": "Project folder unknown",
+    "noDirHelp": "The container labels do not give the project folder (very old Compose), so it cannot be opened or run from here.",
+    "health": {
+      "empty": "Down",
+      "count": "{{running}}/{{total}} running"
+    },
+    "verbs": {
+      "up": "Up",
+      "pull": "Pull",
+      "restart": "Restart",
+      "stop": "Stop",
+      "down": "Down"
+    },
+    "commands": {
+      "up": "docker compose up -d",
+      "pull": "docker compose pull",
+      "restart": "docker compose restart",
+      "stop": "docker compose stop",
+      "down": "docker compose down"
+    },
+    "confirmTitle": {
+      "up": "Up {{name}}?",
+      "pull": "Pull images for {{name}}?",
+      "restart": "Restart {{name}}?",
+      "stop": "Stop {{name}}?",
+      "down": "Down {{name}}?"
+    },
+    "confirmBody": {
+      "up": "Creates or updates the containers from the compose file, then starts them.",
+      "pull": "Downloads newer versions of the images in the compose file. Running containers are unchanged until the next up.",
+      "restart": "Every container of the project stops and starts again; the service is down meanwhile. Edits to the compose file are not applied (use Up).",
+      "stop": "Every container of the project stops. Start them again with Up.",
+      "down": "The project's containers and networks are removed. Named volumes stay, so no data is lost. Start again with Up."
+    },
+    "running": "Running {{command}} for {{name}}…",
+    "ranOk": "Ran {{command}} for {{name}}.",
+    "ranFailed": "{{command}} for {{name}} failed (code {{code}}).",
+    "runError": "Could not run the command for {{name}}: {{message}}",
+    "seeOutput": "See output"
+  },
+  "composeDetail": {
+    "services": "Services",
+    "noContainers": "No containers yet. Press Up to create them.",
+    "replicas_one": "{{count}} replica",
+    "replicas_other": "{{count}} replicas",
+    "backupNote": "Files are edited over SSH. Before each save the old version is copied to .nem-backup/ next to the file, and the new one is checked with docker compose config.",
+    "editorLabel": "Edit {{file}}",
+    "new": "(new)",
+    "unsavedMark": "unsaved",
+    "status": {
+      "clean": "Saved",
+      "missing": "No such file yet; save to create it",
+      "unsaved": "Unsaved",
+      "checking": "Unsaved · checking…",
+      "valid": "Unsaved · valid",
+      "invalid": "Unsaved · has errors",
+      "checkFailed": "Unsaved · could not check"
+    },
+    "diff": "Show changes",
+    "edit": "Back to editing",
+    "revert": "Revert",
+    "save": "Save",
+    "saving": "Saving…",
+    "saveUp": "Save & up -d",
+    "saveUpHelp": "Save the edited files, then run docker compose up -d",
+    "saved": "Saved {{file}}.",
+    "savedWithBackup": "Saved {{file}}. Previous version: {{backup}}",
+    "saveFailed": "Could not save: {{message}}",
+    "readFailed": "Could not read the project's files.",
+    "conflict": "{{file}} was changed on the server after you opened it. Reloading drops your edits.",
+    "reload": "Reload from server",
+    "envHidden": ".env files often hold passwords and API keys.",
+    "envShow": "Show and edit .env",
+    "envCreate": "Create .env",
+    "otherDirty": "Unsaved changes also in: {{files}}",
+    "diffNote": "against the server copy",
+    "diffSkip_one": "{{count}} unchanged line",
+    "diffSkip_other": "{{count}} unchanged lines",
+    "diffKind": {
+      "add": "added",
+      "del": "removed",
+      "same": "unchanged"
+    },
+    "output": "Command output",
+    "runningNow": "running",
+    "waiting": "Waiting for docker compose…",
+    "runOk": "succeeded",
+    "runFailed": "failed, code {{code}}",
+    "ranAgo": "{{ago}} · {{secs}} s",
+    "truncated": "… (only the end is kept)",
+    "noOutput": "(no output)",
+    "noRun": "No command run in this session yet."
   }
 }

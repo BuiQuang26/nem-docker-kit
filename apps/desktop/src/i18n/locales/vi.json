@@ -123,7 +123,11 @@
     "storage": "Không lưu được dữ liệu.",
     "dockerNotFound": "Docker không tìm thấy đối tượng này (có thể đã bị xoá).",
     "dockerConflict": "Docker từ chối thao tác vì trạng thái hiện tại không phù hợp.",
-    "dockerForbidden": "Docker không cho phép thao tác này (ví dụ network mặc định, hoặc còn container đang chạy)."
+    "dockerForbidden": "Docker không cho phép thao tác này (ví dụ network mặc định, hoặc còn container đang chạy).",
+    "composeInvalid": "Compose báo file không hợp lệ.",
+    "composeChanged": "File đã bị sửa trên server sau khi bạn mở.",
+    "composeNotEditable": "File này không thuộc project.",
+    "composeFailed": "Lệnh trên server bị lỗi."
   },
   "comingSoon": {
     "title": "Đang phát triển",
@@ -824,5 +828,120 @@
       "ipRange": "IP range",
       "ipamDriver": "IPAM driver"
     }
+  },
+  "compose": {
+    "filterLabel": "Lọc stack",
+    "filterPlaceholder": "Lọc theo tên, service, thư mục…",
+    "chips": {
+      "all": "Tất cả",
+      "running": "Đang chạy",
+      "attention": "Cần xem",
+      "stopped": "Đã dừng"
+    },
+    "listTitle": "Compose project trên server",
+    "summary_one": "{{count}} project",
+    "summary_other": "{{count}} project",
+    "none": "Chưa có Compose project nào trên server này.",
+    "noneHelp": "Project hiện ở đây khi có container được chạy bằng docker compose (đọc từ label của container).",
+    "empty": "Không có project nào khớp bộ lọc.",
+    "cols": {
+      "name": "Project",
+      "status": "Trạng thái",
+      "services": "Service",
+      "files": "Thư mục · file"
+    },
+    "defaultFile": "file mặc định",
+    "noDir": "Không rõ thư mục project",
+    "noDirHelp": "Label của container không cho biết thư mục project (Compose quá cũ), nên không mở hay chạy lệnh được từ đây.",
+    "health": {
+      "empty": "Đã down",
+      "count": "{{running}}/{{total}} đang chạy"
+    },
+    "verbs": {
+      "up": "Up",
+      "pull": "Pull",
+      "restart": "Restart",
+      "stop": "Stop",
+      "down": "Down"
+    },
+    "commands": {
+      "up": "docker compose up -d",
+      "pull": "docker compose pull",
+      "restart": "docker compose restart",
+      "stop": "docker compose stop",
+      "down": "docker compose down"
+    },
+    "confirmTitle": {
+      "up": "Up {{name}}?",
+      "pull": "Pull image cho {{name}}?",
+      "restart": "Restart {{name}}?",
+      "stop": "Dừng {{name}}?",
+      "down": "Down {{name}}?"
+    },
+    "confirmBody": {
+      "up": "Tạo hoặc cập nhật container theo file compose rồi khởi động.",
+      "pull": "Tải bản mới của các image trong file compose. Container đang chạy không đổi cho tới lần up sau.",
+      "restart": "Mọi container của project dừng rồi khởi động lại; dịch vụ gián đoạn trong lúc đó. File compose đã sửa không được áp dụng (dùng Up).",
+      "stop": "Mọi container của project dừng lại. Chạy lại bằng Up.",
+      "down": "Container và network của project bị xoá. Volume có tên được giữ, nên dữ liệu không mất. Chạy lại bằng Up."
+    },
+    "running": "Đang chạy {{command}} cho {{name}}…",
+    "ranOk": "Đã chạy {{command}} cho {{name}}.",
+    "ranFailed": "{{command}} cho {{name}} lỗi (mã {{code}}).",
+    "runError": "Không chạy được lệnh cho {{name}}: {{message}}",
+    "seeOutput": "Xem kết quả"
+  },
+  "composeDetail": {
+    "services": "Services",
+    "noContainers": "Chưa có container nào. Bấm Up để tạo.",
+    "replicas_one": "{{count}} replica",
+    "replicas_other": "{{count}} replica",
+    "backupNote": "Sửa file qua SSH. Trước mỗi lần lưu, bản cũ được chép vào .nem-backup/ cạnh file, và file mới được kiểm tra bằng docker compose config.",
+    "editorLabel": "Sửa {{file}}",
+    "new": "(chưa có)",
+    "unsavedMark": "chưa lưu",
+    "status": {
+      "clean": "Đã lưu",
+      "missing": "Chưa có file; lưu để tạo",
+      "unsaved": "Chưa lưu",
+      "checking": "Chưa lưu · đang kiểm tra…",
+      "valid": "Chưa lưu · hợp lệ",
+      "invalid": "Chưa lưu · có lỗi",
+      "checkFailed": "Chưa lưu · không kiểm tra được"
+    },
+    "diff": "Xem khác biệt",
+    "edit": "Sửa tiếp",
+    "revert": "Hoàn tác",
+    "save": "Lưu",
+    "saving": "Đang lưu…",
+    "saveUp": "Lưu & up -d",
+    "saveUpHelp": "Lưu các file đã sửa rồi chạy docker compose up -d",
+    "saved": "Đã lưu {{file}}.",
+    "savedWithBackup": "Đã lưu {{file}}. Bản cũ: {{backup}}",
+    "saveFailed": "Không lưu được: {{message}}",
+    "readFailed": "Không đọc được file của project.",
+    "conflict": "{{file}} đã bị sửa trên server sau khi bạn mở. Tải lại sẽ bỏ thay đổi của bạn.",
+    "reload": "Tải lại từ server",
+    "envHidden": "File .env thường chứa mật khẩu và khoá API.",
+    "envShow": "Hiện và sửa .env",
+    "envCreate": "Tạo .env",
+    "otherDirty": "Còn thay đổi chưa lưu ở: {{files}}",
+    "diffNote": "so với bản trên server",
+    "diffSkip_one": "{{count}} dòng không đổi",
+    "diffSkip_other": "{{count}} dòng không đổi",
+    "diffKind": {
+      "add": "thêm",
+      "del": "xoá",
+      "same": "không đổi"
+    },
+    "output": "Kết quả lệnh",
+    "runningNow": "đang chạy",
+    "waiting": "Đang chờ docker compose…",
+    "runOk": "thành công",
+    "runFailed": "lỗi, mã {{code}}",
+    "ranAgo": "{{ago}} · {{secs}} giây",
+    "truncated": "… (chỉ giữ phần cuối)",
+    "noOutput": "(không có output)",
+    "noRun": "Chưa chạy lệnh nào trong phiên này."
   }
 }

@@ -1,9 +1,10 @@
-# Sample stack started inside the test host by seed.sh.
+# Sample stack started inside the test host by seed.sh, which copies it to
+# /home/deploy/shop-api (owned by deploy, so the app can edit it).
 name: shop-api
 services:
   web:
     image: nginx:alpine
-    ports: ["8080:80"]
+    ports: ["${WEB_PORT:-8080}:80"] # from .env
     volumes:
       - /var/cache/nginx # anonymous volume
   cache:

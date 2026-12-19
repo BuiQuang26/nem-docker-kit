@@ -7,6 +7,7 @@
 //! The CLI fallback (`docker … --format json`, optionally with sudo) is not
 //! implemented yet.
 
+pub mod compose;
 mod hoststats;
 mod probe;
 
