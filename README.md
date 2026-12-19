@@ -1,77 +1,185 @@
+<div align="center">
+
+<img src="apps/desktop/app-icon.png" alt="NEM Docker Kit logo" width="88" height="88" />
+
 # NEM Docker Kit
 
-Ứng dụng desktop (Windows 10/11, macOS 12+) quản lý Docker trên server qua SSH, không cần cài agent trên server.
+**A lightweight, agentless desktop client for managing Docker on remote servers over SSH.**
 
-- **Backend:** Rust, Tauri 2
-- **Frontend:** React + TypeScript (Vite), i18n Việt/Anh
-- **Thiết kế UI:** https://claude.ai/artifact/NXMSsAQerLDX1Nc6wTt1s9
+[![Tauri 2](https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
+[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=11141A)](https://react.dev/)
+[![Platform](https://img.shields.io/badge/Platform-macOS%2012%2B%20%7C%20Windows%2010%2F11-4B5563)](#prerequisites)
 
-> Trạng thái: khung dự án. Giao diện chạy với **dữ liệu mẫu**; tầng SSH và Docker thật sẽ có ở giai đoạn spike tiếp theo.
+[Features](#features) · [Security](#security--privacy) · [Architecture](#architecture) · [Getting Started](#getting-started) · [Development](#development--testing) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
-## Cấu trúc
+</div>
 
+---
+
+## Why NEM Docker Kit?
+
+Managing Docker hosts in production or homelabs usually forces a trade-off between juggling SSH terminals and deploying a web-based agent with extra ports, reverse proxies, and auth layers.
+
+**NEM Docker Kit** takes a different approach:
+
+- **Zero server-side agent** — Nothing to install, maintain, or upgrade on your servers. If you can SSH into a host and access Docker, you can manage it immediately.
+- **No exposed Docker TCP socket** — All Engine API calls stay inside an encrypted SSH tunnel.
+- **Native speed & low footprint** — Built with **Rust + Tauri 2** on the backend and **React + TypeScript** on the frontend.
+- **Production-aware UX** — Fast keyboard navigation (`⌘K` / `Ctrl+K`), production-server safeguards, and built-in **English / Vietnamese** localization.
+
+---
+
+## Features
+
+### Remote Connection & Transport
+- **Multi-server workspace** organized into custom groups with connection status indicators and optional **Production** safety badges.
+- **Flexible SSH authentication**: `ssh-agent`, private key files (with or without passphrase), and password auth.
+- **Automatic transport negotiation**: prefers native SSH Unix-socket forwarding (`direct-streamlocal`) and automatically falls back to `docker system dial-stdio` when forwarding is disabled on the server.
+- **Step-by-step connection probe**: test TCP reachability, SSH host key verification, authentication, and Docker Engine access before saving a server.
+
+### Docker Resource Management
+- **Server Overview**: host OS, kernel, Docker & Compose versions, active transport, resource summary, and container health overview.
+- **Containers**: filter and search, start/stop/restart/pause/unpause/remove, detailed inspection (ports, mounts, environment, networks), **live resource stats**, and **streaming logs**.
+- **Docker Compose**: manage Compose stacks, inspect services, edit `compose.yml` with validation and automatic backups, and run stack lifecycle operations (`up`, `down`, `restart`, `pull`).
+- **Images**: browse, pull, inspect layers/metadata, remove, and prune unused images.
+- **Volumes**: list, create, inspect mountpoints and attached containers, remove, and prune unused volumes.
+- **Networks**: list, create (driver, subnet, gateway), connect/disconnect containers, inspect, remove, and prune unused networks.
+- **Events**: follow real-time Docker daemon events or inspect recent time windows with resource/action filters and a detailed event inspector.
+
+### Productivity
+- **Quick Search Command Palette (`⌘K` / `Ctrl+K`)**: jump straight to servers, views, containers, stacks, images, volumes, or networks from the keyboard.
+- **Internationalization (i18n)**: switch seamlessly between **English (`en`)** and **Tiếng Việt (`vi`)** from the sidebar.
+
+---
+
+## Security & Privacy
+
+NEM Docker Kit is designed to be **local-first** with no telemetry, no cloud sync, and strict credential hygiene:
+
+- **Trust-On-First-Use (TOFU) Host Key Verification**: Server host keys are pinned in local SQLite (`known_hosts`). Unknown keys require explicit confirmation; changed keys are rejected before any credentials are sent.
+- **OS Keychain Integration**: Passwords and SSH key passphrases are stored in **macOS Keychain** or **Windows Credential Manager** (service `lab.nem.dockerkit`). Unchecking *Save in Keychain* keeps secrets strictly in memory for the current session only.
+- **Memory Zeroization & Redaction**: In-memory secrets are wrapped in `zeroize::Zeroizing<String>` and redacted from debug formatting and logs.
+- **Private Keys Stay on Disk**: Private keys are never copied into the app database. On Unix systems, the app warns if a private key file has overly permissive permissions (other than `0600`).
+- **Hardened Local Database**: `nem-docker-kit.db` is created with `0600` file permissions inside a `0700` data directory on Unix systems.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI["React + TypeScript UI<br/>(Vite / Tauri WebView)"] <-->|Tauri IPC| App["apps/desktop/src-tauri<br/>AppState & Commands"]
+  App --> Storage["nem-storage<br/>SQLite (profiles & known_hosts)"]
+  App --> Secrets["nem-secrets<br/>OS Keychain / Session RAM"]
+  App --> Remote["nem-remote<br/>Transport & Probe"]
+  Remote --> SSH["nem-ssh<br/>russh client"]
+  Remote --> Docker["nem-docker<br/>Hyper Engine API client"]
+  SSH <-->|SSH Tunnel<br/>socket forward / dial-stdio| Host[("Remote Host<br/>/var/run/docker.sock")]
 ```
-crates/
-  nem-core/      models dùng chung (server, container, compose), không IO
-  nem-docker/    trait DockerApi, client HTTP Engine API (hyper), parser JSON, MockDocker
-  nem-ssh/       phiên SSH (russh): xác thực agent/key/password, host key, exec, socket forward
-  nem-remote/    ghép SSH + Docker: chọn transport (socket forward → dial-stdio), đo thời gian
-  nem-storage/   SQLite: danh sách server, host key đã tin cậy (có migration)
-  nem-secrets/   mật khẩu / passphrase trong Keychain (macOS) / Credential Manager (Windows)
-apps/desktop/
-  src/           React UI (components, i18n, api client)
-  src-tauri/     app Tauri: state, commands
-```
 
-## Yêu cầu
+### Workspace Layout
 
-- Rust stable (`rustup`)
-- Node.js LTS + npm
-- Windows: WebView2 (có sẵn trên Windows 10/11), Visual Studio Build Tools (C++)
-- macOS: Xcode Command Line Tools
+| Path | Responsibility |
+| --- | --- |
+| `crates/nem-core` | Pure domain models (`ServerProfile`, containers, compose, images, volumes, networks, events) with no I/O |
+| `crates/nem-docker` | `DockerApi` trait, HTTP-over-stream Engine API client (`hyper`), JSON parsers, and `MockDocker` |
+| `crates/nem-ssh` | Async SSH client (`russh`): agent/key/password auth, host key verification, `exec`, and socket forwarding |
+| `crates/nem-remote` | Combines `nem-ssh` + `nem-docker`, negotiates transport, and runs connection probes |
+| `crates/nem-storage` | SQLite persistence with schema migrations for server profiles and trusted `known_hosts` |
+| `crates/nem-secrets` | Cross-platform OS Keychain wrapper (`apple-native` / `windows-native`) and zeroized in-memory secret store |
+| `apps/desktop/src` | React 19 + TypeScript UI, TanStack Query client, i18n locales, and browser mock API |
+| `apps/desktop/src-tauri` | Tauri 2 desktop shell, session lifecycle management, and IPC command handlers |
 
-## Chạy
+---
+
+## Getting Started
+
+### Prerequisites
+
+- **Rust** `1.85+` (Edition 2024) via [`rustup`](https://rustup.rs/)
+- **Node.js** LTS + `npm`
+- **macOS (`12+`)**: Xcode Command Line Tools (`xcode-select --install`)
+- **Windows (`10/11`)**: WebView2 (preinstalled on Windows 10/11) and Visual Studio C++ Build Tools
+
+### Run in Development
 
 ```bash
+git clone <repository-url>
+cd nem-docker-kit
+
 cd apps/desktop
 npm install
-npm run tauri dev      # mở app desktop
+npm run tauri dev
 ```
 
-Chỉ làm UI trong trình duyệt (dùng dữ liệu mẫu phía TypeScript):
+#### Useful Development Modes
+
+- **With sample servers in debug builds**:
+  ```bash
+  NEM_DEMO=1 npm run tauri dev
+  ```
+- **Frontend UI only in the browser** (uses TypeScript mock data at `http://localhost:1420`):
+  ```bash
+  cd apps/desktop
+  npm run dev
+  ```
+
+### Build a Release Bundle
 
 ```bash
 cd apps/desktop
-npm run dev            # http://localhost:1420
+npm run tauri build
 ```
 
-## Server test (Docker-in-Docker + SSH)
+This generates native installers under `apps/desktop/src-tauri/target/release/bundle/`:
+- **macOS**: `.app`, `.dmg`
+- **Windows**: `.msi`, `.exe`
 
-Cần Docker Desktop. Server test chỉ nghe trên `127.0.0.1:2222`, user `deploy`,
-đăng nhập bằng key sinh ra trong `dev/test-server/keys/` (đã gitignore).
+---
+
+## Development & Testing
+
+### Local Docker-in-Docker SSH Test Server
+
+Requires Docker Desktop (or a local Docker daemon). The test harness spins up an isolated SSH + Docker-in-Docker server bound strictly to `127.0.0.1:2222` (user `deploy`), generating ephemeral SSH keys under `dev/test-server/keys/` (gitignored).
 
 ```bash
-./dev/test-server/up.sh                       # dựng + tạo container mẫu (shop-api, backup-nightly)
-NETEM_DELAY=50ms ./dev/test-server/up.sh      # giả lập server ở xa (~100 ms RTT)
-ALLOW_FORWARDING=no ./dev/test-server/up.sh   # chặn socket forward để thử dial-stdio
-docker compose -f dev/test-server/compose.yml down -v   # xoá
+# Start test server and seed sample containers (e.g. shop-api, backup-nightly)
+./dev/test-server/up.sh
+
+# Simulate high-latency remote server (~100 ms RTT)
+NETEM_DELAY=50ms ./dev/test-server/up.sh
+
+# Disable SSH socket forwarding to exercise the dial-stdio fallback
+ALLOW_FORWARDING=no ./dev/test-server/up.sh
+
+# Stop and remove test server volumes
+docker compose -f dev/test-server/compose.yml down -v
 ```
 
-Khi key đã có, bản debug của app tự thêm server **test-server** (nhóm Dev).
-Bấm **Kết nối** để vào server thật.
+When keys exist under `dev/test-server/keys/`, debug builds automatically register a local **`test-server`** entry so you can connect immediately.
 
-## Dữ liệu của app
+### Running Checks & Tests
 
-- Danh sách server và host key đã tin cậy: file SQLite `nem-docker-kit.db` trong
-  thư mục dữ liệu của app (macOS: `~/Library/Application Support/lab.nem.dockerkit/`,
-  Windows: `%APPDATA%\lab.nem.dockerkit\`).
-- Mật khẩu và passphrase chỉ nằm trong Keychain của hệ điều hành (service
-  `lab.nem.dockerkit`). Bỏ chọn "Lưu trong Keychain" thì chỉ giữ trong bộ nhớ đến khi tắt app.
-- Server lưu bằng form phải có host key đã được tin cậy; key lạ hoặc bị đổi sẽ bị từ chối
-  trước khi gửi thông tin đăng nhập.
-- Bản debug: `NEM_DEMO=1 npm run tauri dev` để thêm các server mẫu (dữ liệu giả).
+These match the GitHub Actions CI workflow (`.github/workflows/ci.yml`):
 
-Đo hiệu năng kết nối:
+```bash
+# Rust formatting, lints, and unit tests
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Integration tests (requires ./dev/test-server/up.sh running)
+cargo test -p nem-desktop -- --ignored
+
+# Frontend typecheck and production bundle
+cd apps/desktop && npm run build
+```
+
+### Connection Benchmark
+
+Measure round-trip Docker Engine API latency over SSH:
 
 ```bash
 cargo run --release -p nem-remote --example spike -- \
@@ -79,24 +187,53 @@ cargo run --release -p nem-remote --example spike -- \
   --key dev/test-server/keys/id_ed25519 --n 30
 ```
 
-## Kiểm tra
+### Local App Data Locations
 
-```bash
-cargo test --workspace
-cargo test -p nem-desktop -- --ignored   # cần server test đang chạy
-cargo clippy --workspace --all-targets
-cd apps/desktop && npm run build
-```
+- **macOS**: `~/Library/Application Support/lab.nem.dockerkit/nem-docker-kit.db`
+- **Windows**: `%APPDATA%\lab.nem.dockerkit\nem-docker-kit.db`
 
-## Đóng gói
+### Regenerating App Icons
+
+App icons are generated from `apps/desktop/app-icon.png`:
 
 ```bash
 cd apps/desktop
-npm run tauri build    # .dmg/.app trên macOS, .msi/.exe trên Windows
+node scripts/make-icon.mjs
+npm run tauri -- icon app-icon.png
 ```
 
-Icon được sinh từ `apps/desktop/app-icon.png` (tạo bởi `node scripts/make-icon.mjs`) bằng `npm run tauri icon app-icon.png`.
+---
 
-## Thêm ngôn ngữ / chuỗi mới
+## Roadmap
 
-Sửa `apps/desktop/src/i18n/locales/vi.json` và `en.json` (giữ cùng bộ khoá).
+Planned features (some appear as *Coming soon* placeholders in the UI):
+
+- [ ] Interactive SSH terminal
+- [ ] Run Container wizard
+- [ ] SSH port forwarding manager
+- [ ] Operation / activity audit log
+- [ ] Application settings & preferences
+- [ ] Linux desktop support (native keyring integration & packaging)
+- [ ] Optional local retention of important Docker daemon events
+
+---
+
+## Contributing
+
+Contributions, bug reports, and feature ideas are welcome!
+
+1. **Fork** the repository and create a topic branch from `main` (e.g. `feat/port-forwarding` or `fix/ssh-reconnect`).
+2. Keep changes focused and ensure all local checks pass before opening a pull request:
+   ```bash
+   cargo fmt --all
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   cd apps/desktop && npm run build
+   ```
+3. **Adding or updating translations**: UI strings live in [`apps/desktop/src/i18n/locales/en.json`](apps/desktop/src/i18n/locales/en.json) and [`apps/desktop/src/i18n/locales/vi.json`](apps/desktop/src/i18n/locales/vi.json). Please keep keys aligned across all locale files.
+
+---
+
+## License
+
+License TBD — a `LICENSE` file has not been added to the repository yet.
