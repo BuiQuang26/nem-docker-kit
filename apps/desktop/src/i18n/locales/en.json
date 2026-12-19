@@ -453,7 +453,7 @@
       "unused": "Unused",
       "dangling": "Dangling"
     },
-    "prune": "Clean up…",
+    "prune": "Clean up",
     "pull": "Pull image",
     "bulkLabel": "Bulk actions",
     "selected_one": "{{count}} selected",
@@ -578,7 +578,7 @@
       "unused": "Unused",
       "anonymous": "Anonymous"
     },
-    "prune": "Clean up…",
+    "prune": "Clean up",
     "create": "Create volume",
     "listTitle": "Volumes on this server",
     "summary_one": "{{count}} volume",
@@ -689,7 +689,7 @@
       "unused": "Unused",
       "builtin": "Built-in"
     },
-    "prune": "Clean up…",
+    "prune": "Clean up",
     "create": "Create network",
     "listTitle": "Networks on this server",
     "summary_one": "{{count}} network",
@@ -806,7 +806,7 @@
     "back": "Back to networks",
     "createdAgo": "created {{ago}}",
     "remove": "Remove network",
-    "connect": "Connect container…",
+    "connect": "Connect container",
     "containers_one": "Containers on this network ({{count}})",
     "containers_other": "Containers on this network ({{count}})",
     "noneUsing": "No container is attached to this network.",

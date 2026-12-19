@@ -453,7 +453,7 @@
       "unused": "Không dùng",
       "dangling": "Dangling"
     },
-    "prune": "Dọn dẹp…",
+    "prune": "Dọn dẹp",
     "pull": "Pull image",
     "bulkLabel": "Thao tác hàng loạt",
     "selected_one": "Đã chọn {{count}}",
@@ -578,7 +578,7 @@
       "unused": "Không dùng",
       "anonymous": "Anonymous"
     },
-    "prune": "Dọn dẹp…",
+    "prune": "Dọn dẹp",
     "create": "Tạo volume",
     "listTitle": "Volume trên server",
     "summary_one": "{{count}} volume",
@@ -686,7 +686,7 @@
       "unused": "Không dùng",
       "builtin": "Mặc định"
     },
-    "prune": "Dọn dẹp…",
+    "prune": "Dọn dẹp",
     "create": "Tạo network",
     "listTitle": "Network trên server",
     "summary_one": "{{count}} network",
@@ -803,7 +803,7 @@
     "back": "Về danh sách network",
     "createdAgo": "tạo {{ago}}",
     "remove": "Xoá network",
-    "connect": "Kết nối container…",
+    "connect": "Kết nối container",
     "containers_one": "Container trong network ({{count}})",
     "containers_other": "Container trong network ({{count}})",
     "noneUsing": "Không container nào gắn với network này.",
