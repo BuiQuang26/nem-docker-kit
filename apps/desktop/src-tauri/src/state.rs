@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nem_core::{
-    ActiveTransport, AuthMethod, ConnectionState, ContainerSummary, DiskUsage, DockerEvent,
-    HostStats, ImageSummary, ServerId, ServerInfo, ServerProfile, TransportPreference,
+    ActiveTransport, AuthMethod, ConnectionState, ContainerAction, ContainerDetail, ContainerStats,
+    ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageSummary, LogLine, LogsQuery,
+    ServerId, ServerInfo, ServerProfile, TransportPreference,
 };
 use nem_docker::mock::MockDocker;
 use nem_docker::{DockerApi, DockerError};
@@ -60,6 +61,54 @@ impl Backend {
         match self {
             Self::Mock(m) => m.recent_events(limit).await,
             Self::Remote(r) => r.recent_events(limit).await,
+        }
+    }
+
+    pub async fn container_action(
+        &self,
+        id: &str,
+        action: ContainerAction,
+    ) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.container_action(id, action).await,
+            Self::Remote(r) => r.container_action(id, action).await,
+        }
+    }
+
+    pub async fn remove_container(
+        &self,
+        id: &str,
+        force: bool,
+        volumes: bool,
+    ) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.remove_container(id, force, volumes).await,
+            Self::Remote(r) => r.remove_container(id, force, volumes).await,
+        }
+    }
+
+    pub async fn inspect_container(&self, id: &str) -> Result<ContainerDetail, DockerError> {
+        match self {
+            Self::Mock(m) => m.inspect_container(id).await,
+            Self::Remote(r) => r.inspect_container(id).await,
+        }
+    }
+
+    pub async fn container_logs(
+        &self,
+        id: &str,
+        query: &LogsQuery,
+    ) -> Result<Vec<LogLine>, DockerError> {
+        match self {
+            Self::Mock(m) => m.container_logs(id, query).await,
+            Self::Remote(r) => r.container_logs(id, query).await,
+        }
+    }
+
+    pub async fn container_stats(&self, id: &str) -> Result<ContainerStats, DockerError> {
+        match self {
+            Self::Mock(m) => m.container_stats(id).await,
+            Self::Remote(r) => r.container_stats(id).await,
         }
     }
 
@@ -600,6 +649,18 @@ impl AppState {
             transport: host.transport(),
         };
         Ok((Backend::Remote(host), state))
+    }
+
+    /// Drops a backend that stopped answering and marks the server failed,
+    /// so the UI falls back to its offline screen (reconnect, edit).
+    pub async fn connection_lost(&self, id: &ServerId, message: String) {
+        if let Some(b) = self.backends.write().await.remove(id) {
+            b.close().await;
+        }
+        self.connections
+            .write()
+            .await
+            .insert(id.clone(), ConnectionState::Failed { message });
     }
 
     pub async fn disconnect(&self, id: &ServerId) {

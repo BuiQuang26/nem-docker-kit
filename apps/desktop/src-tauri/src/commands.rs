@@ -1,9 +1,11 @@
 //! Tauri commands. Names and payloads mirror `src/api/types.ts`.
 
 use nem_core::{
-    ConnectionState, ContainerGroup, DiskUsage, DockerEvent, HostStats, ImageSummary, ServerId,
-    ServerInfo, ServerProfile, group_by_compose,
+    ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerStats, DiskUsage,
+    DockerEvent, HostStats, ImageSummary, LogLine, LogsQuery, ServerId, ServerInfo, ServerProfile,
+    group_by_compose,
 };
+use nem_docker::DockerError;
 use nem_remote::ProbeReport;
 use nem_ssh::{AgentKey, SshConfigHost};
 use serde::Serialize;
@@ -37,6 +39,8 @@ pub struct ServerOverview {
 
 /// Events listed on the Overview screen.
 const RECENT_EVENTS: usize = 12;
+/// How long the overview waits for `/info` before calling the server lost.
+const OVERVIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[tauri::command]
 pub async fn list_servers(state: State<'_, AppState>) -> Result<Vec<ServerListItem>, CommandError> {
@@ -89,6 +93,76 @@ pub async fn host_stats(
     server_id: ServerId,
 ) -> Result<HostStats, CommandError> {
     host_stats_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn container_action(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    container_id: String,
+    action: ContainerAction,
+) -> Result<(), CommandError> {
+    container_action_impl(&state, &server_id, &container_id, action).await
+}
+
+#[tauri::command]
+pub async fn remove_container(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    container_id: String,
+    force: bool,
+    volumes: bool,
+) -> Result<(), CommandError> {
+    state.profile(&server_id)?;
+    tracing::info!(server = %server_id, container = %container_id, force, volumes, "remove container");
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .remove_container(&container_id, force, volumes)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn inspect_container(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    container_id: String,
+) -> Result<ContainerDetail, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .inspect_container(&container_id)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn container_logs(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    container_id: String,
+    query: LogsQuery,
+) -> Result<Vec<LogLine>, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .container_logs(&container_id, &query)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn container_stats(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    container_id: String,
+) -> Result<ContainerStats, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .container_stats(&container_id)
+        .await?)
 }
 
 #[tauri::command]
@@ -195,9 +269,26 @@ async fn server_overview_impl(
     let profile = state.profile(id)?;
     let (info, host_key_verified) = match state.backend(id).await {
         Ok(backend) => {
-            let info = backend.server_info().await?;
-            state.set_container_count(id, info.containers_total).await;
-            (Some(info), backend.host_key_verified())
+            // A host that went away without closing the SSH session would
+            // otherwise hold the overview (and its Edit button) for the full
+            // HTTP timeout, then fail it outright.
+            match tokio::time::timeout(OVERVIEW_TIMEOUT, backend.server_info()).await {
+                Ok(Ok(info)) => {
+                    state.set_container_count(id, info.containers_total).await;
+                    (Some(info), backend.host_key_verified())
+                }
+                Ok(Err(DockerError::Transport(message))) => {
+                    state.connection_lost(id, message).await;
+                    (None, None)
+                }
+                Ok(Err(e)) => return Err(e.into()),
+                Err(_) => {
+                    state
+                        .connection_lost(id, "the server stopped responding".into())
+                        .await;
+                    (None, None)
+                }
+            }
         }
         Err(_) => (None, None),
     };
@@ -245,6 +336,21 @@ async fn recent_events_impl(
         .backend(id)
         .await?
         .recent_events(RECENT_EVENTS)
+        .await?)
+}
+
+async fn container_action_impl(
+    state: &AppState,
+    id: &ServerId,
+    container: &str,
+    action: ContainerAction,
+) -> Result<(), CommandError> {
+    state.profile(id)?;
+    tracing::info!(server = %id, container, ?action, "container action");
+    Ok(state
+        .backend(id)
+        .await?
+        .container_action(container, action)
         .await?)
 }
 
@@ -322,6 +428,30 @@ mod tests {
         );
         let host = host_stats_impl(&state, &id).await.unwrap();
         assert_eq!(host.cpu_percent, Some(34.0));
+    }
+
+    #[tokio::test]
+    async fn container_actions_on_a_demo_server() {
+        let state = demo();
+        let id = ServerId::new("prod-db-01");
+        container_action_impl(&state, &id, "prod-db-app-1", ContainerAction::Stop)
+            .await
+            .unwrap();
+        let groups = list_container_groups_impl(&state, &id).await.unwrap();
+        assert_eq!(groups[0].running, 0);
+
+        let err = container_action_impl(&state, &id, "prod-db-app-1", ContainerAction::Pause)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerConflict");
+        let err = container_action_impl(&state, &id, "nope", ContainerAction::Start)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerNotFound");
+        let err = container_action_impl(&state, &id, "../x", ContainerAction::Start)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "docker");
     }
 
     #[tokio::test]
@@ -470,6 +600,119 @@ mod tests {
             .connect(&id)
             .await
             .expect("reconnect with known host key");
+    }
+
+    /// Container calls over the real HTTP-over-SSH path, against the seeded
+    /// docker-in-docker test host. Leaves the containers as it found them.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn container_calls_against_local_test_server() {
+        use nem_core::{ContainerState, LogStream};
+
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+        let backend = state.backend(&id).await.unwrap();
+        let worker = "shop-api-worker-1";
+
+        let d = backend.inspect_container(worker).await.unwrap();
+        assert_eq!(d.name, worker);
+        assert_eq!(d.state, ContainerState::Running);
+        assert_eq!(d.compose.unwrap().project, "shop-api");
+        assert!(d.raw.contains("\"Config\""));
+
+        // Logs: a tail, then only what came after it.
+        let first = backend
+            .container_logs(
+                worker,
+                &LogsQuery {
+                    tail: Some(5),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!first.is_empty() && first.len() <= 5, "{first:?}");
+        assert!(
+            first
+                .iter()
+                .all(|l| l.ts.is_some() && l.text.contains("tick"))
+        );
+        let last = first.last().unwrap().ts.clone();
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        let more = backend
+            .container_logs(
+                worker,
+                &LogsQuery {
+                    after: last.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!more.is_empty(), "the worker logs every 2 s");
+        assert!(more.iter().all(|l| l.ts > last), "no repeats: {more:?}");
+
+        // stderr of the failed standalone job.
+        let failed = backend
+            .container_logs("backup-nightly", &LogsQuery::default())
+            .await
+            .unwrap();
+        assert!(
+            failed
+                .iter()
+                .any(|l| l.stream == LogStream::Stderr && l.text == "backup failed")
+        );
+
+        // Two one-shot stats samples give a CPU delta.
+        let a = backend.container_stats(worker).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let b = backend.container_stats(worker).await.unwrap();
+        assert!(b.mem_used > 0 && b.mem_limit > 0);
+        assert!(b.system_cpu > a.system_cpu && b.read_ms > a.read_ms);
+
+        // Actions, each checked through inspect, back to running at the end.
+        let state_of = || async { backend.inspect_container(worker).await.unwrap().state };
+        container_action_impl(&state, &id, worker, ContainerAction::Start)
+            .await
+            .expect("starting a running container is not an error");
+        container_action_impl(&state, &id, worker, ContainerAction::Pause)
+            .await
+            .unwrap();
+        assert_eq!(state_of().await, ContainerState::Paused);
+        container_action_impl(&state, &id, worker, ContainerAction::Unpause)
+            .await
+            .unwrap();
+        assert_eq!(state_of().await, ContainerState::Running);
+        container_action_impl(&state, &id, worker, ContainerAction::Kill)
+            .await
+            .unwrap();
+        assert_eq!(state_of().await, ContainerState::Exited);
+        let err = container_action_impl(&state, &id, worker, ContainerAction::Kill)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerConflict", "{}", err.message);
+        container_action_impl(&state, &id, worker, ContainerAction::Start)
+            .await
+            .unwrap();
+        assert_eq!(state_of().await, ContainerState::Running);
+
+        // Removing a running container without force is refused; nothing goes.
+        let err: CommandError = backend
+            .remove_container(worker, false, false)
+            .await
+            .unwrap_err()
+            .into();
+        assert_eq!(err.code, "dockerConflict", "{}", err.message);
+        let err: CommandError = backend
+            .remove_container("no-such-container", false, false)
+            .await
+            .unwrap_err()
+            .into();
+        assert_eq!(err.code, "dockerNotFound");
     }
 
     /// The Add server flow against the test host: probe → save → refused

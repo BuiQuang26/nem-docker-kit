@@ -3,7 +3,14 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "./api/client";
-import type { CommandError, ServerId, ServerOverview, ServerProfile } from "./api/types";
+import type {
+  CommandError,
+  ServerId,
+  ServerListItem,
+  ServerOverview,
+  ServerProfile,
+} from "./api/types";
+import { ContainerDetailView } from "./components/ContainerDetail";
 import { ContainersView } from "./components/ContainersView";
 import { OverviewView } from "./components/OverviewView";
 import { ResourceTabs, type Tab } from "./components/ResourceTabs";
@@ -17,10 +24,21 @@ export function App() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState<ServerId | null>(null);
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTabState] = useState<Tab>("overview");
+  /** Container opened from the list (its page replaces the list). */
+  const [openContainer, setOpenContainer] = useState<string | null>(null);
+  const setTab = (next: Tab) => {
+    setTabState(next);
+    setOpenContainer(null);
+  };
   const [dialog, setDialog] = useState<DialogState>(null);
 
-  const servers = useQuery({ queryKey: ["servers"], queryFn: api.listServers });
+  const servers = useQuery({
+    queryKey: ["servers"],
+    queryFn: api.listServers,
+    // Local read; keeps the sidebar's status dots in step with the overview.
+    refetchInterval: 30_000,
+  });
   const serverId =
     (selected && servers.data?.some((s) => s.profile.id === selected) ? selected : null) ??
     servers.data?.[0]?.profile.id ??
@@ -30,6 +48,9 @@ export function App() {
     queryKey: ["overview", serverId],
     queryFn: () => api.serverOverview(serverId!),
     enabled: serverId != null,
+    // Re-check a connected server now and then, so a host that went away
+    // drops back to the offline screen (reconnect, edit) on its own.
+    refetchInterval: (q) => (q.state.data?.connection.state === "connected" ? 30_000 : false),
   });
   const connected = overview.data?.connection.state === "connected";
 
@@ -60,6 +81,7 @@ export function App() {
 
   const selectServer = (id: ServerId) => {
     setSelected(id);
+    setOpenContainer(null);
     connect.reset();
     trustAndConnect.reset();
   };
@@ -77,6 +99,10 @@ export function App() {
     void refreshAll();
   };
 
+  const listed = servers.data?.find((s) => s.profile.id === serverId);
+  // While the overview loads or fails, the header still comes from the server
+  // list, so Edit stays reachable when the server cannot be reached.
+  const header = overview.data ?? (listed ? listedOverview(listed) : undefined);
   const info = overview.data?.info;
   const stacks = groups.data?.filter((g) => g.project != null).length;
   const counts = info
@@ -93,12 +119,12 @@ export function App() {
         onAdd={() => setDialog({ mode: "add" })}
       />
       <main className="main">
-        {overview.data && (
+        {header && (
           <ServerHeader
-            overview={overview.data}
-            onDisconnect={() => disconnect.mutate(overview.data.profile.id)}
+            overview={header}
+            onDisconnect={() => disconnect.mutate(header.profile.id)}
             disconnecting={disconnect.isPending}
-            onEdit={() => setDialog({ mode: "edit", profile: overview.data.profile })}
+            onEdit={() => setDialog({ mode: "edit", profile: header.profile })}
           />
         )}
         {overview.data && connected && (
@@ -108,7 +134,10 @@ export function App() {
           {servers.isLoading || overview.isLoading ? (
             <p className="empty">{t("loading")}</p>
           ) : servers.error || overview.error ? (
-            <ErrorBox error={(servers.error ?? overview.error) as unknown} />
+            <ErrorBox
+              error={(servers.error ?? overview.error) as unknown}
+              onRetry={() => void (servers.error ? servers.refetch() : overview.refetch())}
+            />
           ) : servers.data?.length === 0 ? (
             <div className="empty">
               <h2>{t("sidebar.empty")}</h2>
@@ -142,8 +171,22 @@ export function App() {
             </div>
           ) : groups.error ? (
             <ErrorBox error={groups.error as unknown} onRetry={() => void groups.refetch()} />
-          ) : groups.data ? (
-            <ContainersView groups={groups.data} />
+          ) : openContainer && overview.data ? (
+            <ContainerDetailView
+              key={openContainer}
+              serverId={overview.data.profile.id}
+              serverName={overview.data.profile.name}
+              production={overview.data.profile.production}
+              containerId={openContainer}
+              onBack={() => setOpenContainer(null)}
+            />
+          ) : groups.data && overview.data ? (
+            <ContainersView
+              serverId={overview.data.profile.id}
+              production={overview.data.profile.production}
+              groups={groups.data}
+              onOpen={setOpenContainer}
+            />
           ) : (
             <p className="empty">{t("loading")}</p>
           )}
@@ -215,7 +258,7 @@ function OfflinePanel({
         <p>{t("server.offlineBody", { name: overview.profile.name })}</p>
       )}
       <p className="empty-actions">
-        {!overview.builtin && failed && (
+        {!overview.builtin && (
           <button className="btn" type="button" onClick={onEdit}>
             {t("server.editServer")}
           </button>
@@ -226,6 +269,18 @@ function OfflinePanel({
       </p>
     </div>
   );
+}
+
+function listedOverview(item: ServerListItem): ServerOverview {
+  const { profile } = item;
+  return {
+    profile,
+    address: `${profile.user}@${profile.host}:${profile.port}`,
+    connection: item.connection,
+    info: null,
+    builtin: item.builtin,
+    hostKeyVerified: null,
+  };
 }
 
 type T = ReturnType<typeof useTranslation>["t"];

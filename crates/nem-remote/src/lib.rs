@@ -14,8 +14,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use nem_core::{
-    ActiveTransport, ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageSummary, ServerInfo,
-    ServerProfile, TransportPreference,
+    ActiveTransport, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
+    DockerEvent, HostStats, ImageSummary, LogLine, LogsQuery, ServerInfo, ServerProfile,
+    TransportPreference,
 };
 use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
 use tokio::sync::{Mutex, OnceCell};
@@ -173,6 +174,35 @@ impl DockerApi for RemoteHost {
 
     async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
         self.docker.recent_events(limit).await
+    }
+
+    async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {
+        self.docker.container_action(id, action).await
+    }
+
+    async fn remove_container(
+        &self,
+        id: &str,
+        force: bool,
+        volumes: bool,
+    ) -> Result<(), DockerError> {
+        self.docker.remove_container(id, force, volumes).await
+    }
+
+    async fn inspect_container(&self, id: &str) -> Result<ContainerDetail, DockerError> {
+        self.docker.inspect_container(id).await
+    }
+
+    async fn container_logs(
+        &self,
+        id: &str,
+        query: &LogsQuery,
+    ) -> Result<Vec<LogLine>, DockerError> {
+        self.docker.container_logs(id, query).await
+    }
+
+    async fn container_stats(&self, id: &str) -> Result<ContainerStats, DockerError> {
+        self.docker.container_stats(id).await
     }
 }
 

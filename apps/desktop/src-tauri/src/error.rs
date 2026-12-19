@@ -66,7 +66,19 @@ impl From<nem_secrets::SecretError> for CommandError {
 
 impl From<nem_docker::DockerError> for CommandError {
     fn from(e: nem_docker::DockerError) -> Self {
-        Self::new("docker", e.to_string())
+        use nem_docker::DockerError as D;
+        match &e {
+            // The daemon's own message says which container and why.
+            D::Api {
+                status: 404,
+                message,
+            } => Self::new("dockerNotFound", message.clone()),
+            D::Api {
+                status: 409,
+                message,
+            } => Self::new("dockerConflict", message.clone()),
+            _ => Self::new("docker", e.to_string()),
+        }
     }
 }
 

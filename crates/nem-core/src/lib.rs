@@ -6,11 +6,16 @@
 
 pub mod compose;
 pub mod container;
+pub mod detail;
 pub mod host;
 pub mod server;
 
 pub use compose::{ContainerGroup, group_by_compose};
 pub use container::{ComposeRef, ContainerState, ContainerSummary, PortMapping, StatsSnapshot};
+pub use detail::{
+    ContainerAction, ContainerDetail, ContainerStats, LogLine, LogStream, LogsQuery, MountInfo,
+    NetworkAttachment, is_valid_container_ref,
+};
 pub use host::{DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageSummary};
 pub use server::{
     ActiveTransport, AuthMethod, ConnectionState, ServerId, ServerInfo, ServerProfile,

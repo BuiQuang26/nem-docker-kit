@@ -5,13 +5,18 @@ import type {
   AgentKey,
   CommandError,
   ConnectionState,
+  ContainerAction,
+  ContainerDetail,
   ContainerGroup,
+  ContainerStats,
   ContainerState,
   ContainerSummary,
   DiskUsage,
   DockerEvent,
   HostStats,
   ImageSummary,
+  LogLine,
+  LogsQuery,
   ServerInfo,
   ProbeReport,
   ServerInput,
@@ -390,6 +395,35 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       if (cmd === "recent_events") return (p.id === "prod-api-01" ? apiEvents() : []) as T;
       return hostStats(p.id) as T;
     }
+    case "container_action":
+    case "remove_container":
+    case "inspect_container":
+    case "container_logs":
+    case "container_stats": {
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      const host = hosts[p.id];
+      if (!host || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
+      const ref = args!.containerId as string;
+      const target = host.containers.find((x) => x.name === ref || x.id.startsWith(ref));
+      if (!target) throw fail("dockerNotFound", `No such container: ${ref}`);
+      if (cmd === "container_action") {
+        actOn(target, args!.action as ContainerAction);
+        host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
+        return undefined as T;
+      }
+      if (cmd === "remove_container") {
+        if (target.state === "running" && !args!.force)
+          throw fail("dockerConflict", `cannot remove container ${target.name}: container is running`);
+        host.containers.splice(host.containers.indexOf(target), 1);
+        host.info.containersTotal = host.containers.length;
+        host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
+        return undefined as T;
+      }
+      if (cmd === "inspect_container") return inspectOf(target) as T;
+      if (cmd === "container_logs") return logsOf(target, args!.query as LogsQuery) as T;
+      return statsOf(target) as T;
+    }
     case "connect_server":
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (!builtinIds.has(p.id)) {
@@ -456,4 +490,139 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     default:
       throw fail("unknownCommand", cmd);
   }
+}
+
+// ----- one container -----
+
+function actOn(t: ContainerSummary, action: ContainerAction) {
+  const conflict = (what: string) => fail("dockerConflict", `Container ${t.name} is ${what}`);
+  if ((action === "kill" || action === "pause") && t.state !== "running") throw conflict("not running");
+  if (action === "unpause" && t.state !== "paused") throw conflict("not paused");
+  if (action === "start" && t.state === "paused") throw conflict("paused, unpause it instead");
+  const next: ContainerState =
+    action === "pause" ? "paused" : action === "stop" || action === "kill" ? "exited" : "running";
+  if (t.state === next) return;
+  t.state = next;
+  t.exitCode = action === "stop" ? 0 : action === "kill" ? 137 : null;
+  t.status =
+    next === "paused"
+      ? "Up 1 second (Paused)"
+      : next === "running"
+        ? "Up 1 second"
+        : `Exited (${t.exitCode}) 1 second ago`;
+  t.stats = next === "running" ? (t.stats ?? { cpuPercent: 0.5, memUsedBytes: 32 * MB, memLimitBytes: 1024 * MB }) : null;
+}
+
+function inspectOf(t: ContainerSummary): ContainerDetail {
+  const running = t.state === "running";
+  const project = t.compose?.project ?? null;
+  const labels: Record<string, string> = {};
+  if (t.compose) {
+    labels["com.docker.compose.project"] = t.compose.project;
+    if (t.compose.service) labels["com.docker.compose.service"] = t.compose.service;
+    if (t.compose.workingDir) labels["com.docker.compose.project.working_dir"] = t.compose.workingDir;
+  }
+  const detail: Omit<ContainerDetail, "raw"> = {
+    id: t.id,
+    name: t.name,
+    image: t.image,
+    imageId: `sha256:${t.id.split("").reverse().join("")}`,
+    state: t.state,
+    startedAt: t.created + 5,
+    finishedAt: running ? null : now() - 3600,
+    exitCode: t.exitCode,
+    oomKilled: false,
+    error: null,
+    health: running ? "healthy" : null,
+    restartCount: t.state === "restarting" ? 14 : 0,
+    restartPolicy: "unless-stopped",
+    created: t.created,
+    command: "/docker-entrypoint.sh serve",
+    workingDir: "/app",
+    user: null,
+    hostname: t.id.slice(0, 12),
+    tty: false,
+    env: [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "APP_ENV=production",
+      "DATABASE_URL=postgres://app:sample-password@db:5432/app",
+      "LOG_LEVEL=info",
+    ],
+    labels,
+    ports: t.ports,
+    mounts: [
+      {
+        kind: "volume",
+        name: `${project ?? t.name}_data`,
+        source: `/var/lib/docker/volumes/${t.name}_data/_data`,
+        destination: "/data",
+        readOnly: false,
+      },
+      { kind: "bind", name: null, source: `/srv/${project ?? t.name}/config`, destination: "/app/config", readOnly: true },
+    ],
+    networks: [
+      {
+        name: project ? `${project}_default` : "bridge",
+        ip: running ? "172.20.0.4" : null,
+        gateway: "172.20.0.1",
+        mac: null,
+        aliases: t.compose?.service ? [t.compose.service] : [],
+      },
+    ],
+    compose: t.compose,
+    memoryLimit: t.stats?.memLimitBytes ?? null,
+    cpuLimit: 2,
+  };
+  return { ...detail, raw: JSON.stringify({ Id: t.id, Name: `/${t.name}`, Note: "sample data", ...detail }, null, 2) };
+}
+
+const LOG_PATHS = [
+  "GET /api/v1/products 200 12ms",
+  "GET /healthz 200 1ms",
+  "POST /api/v1/cart 201 31ms",
+  "GET /api/v1/products/8812 200 8ms",
+  "GET /api/v1/me 401 2ms",
+  "DELETE /api/v1/cart/77 204 11ms",
+];
+
+function logLine(t: number): LogLine {
+  const n = Math.floor(t / 2);
+  const ts = new Date(t * 1000).toISOString().replace(/\.\d+Z$/, ".000000000Z");
+  if (n % 23 === 7) return { stream: "stdout", ts, text: "WARN  db pool 18/20 connections in use" };
+  if (n % 23 === 15)
+    return { stream: "stderr", ts, text: `ERROR payment upstream timeout after 5000ms order_id=${88000 + (n % 1000)}` };
+  return { stream: "stdout", ts, text: `INFO  http ${LOG_PATHS[n % LOG_PATHS.length]}` };
+}
+
+/** One line every 2 s, the last one "now" (or an hour ago when stopped). */
+function logsOf(t: ContainerSummary, q: LogsQuery): LogLine[] {
+  let end = t.state === "running" ? now() : now() - 3600;
+  end -= end % 2;
+  const tail = Math.min(q.tail ?? 10_000, 10_000);
+  let start = q.after ? Math.floor(Date.parse(q.after) / 1000) + 1 : end - (tail - 1) * 2;
+  if (q.since != null) start = Math.max(start, q.since);
+  start += start % 2;
+  const out: LogLine[] = [];
+  for (let s = start; s <= end; s += 2) out.push(logLine(s));
+  return out;
+}
+
+function statsOf(t: ContainerSummary): ContainerStats {
+  const ms = Date.now();
+  const base: ContainerStats = {
+    readMs: ms, cpuPercent: null, cpuTotal: 0, systemCpu: 0, onlineCpus: 2,
+    memUsed: 0, memLimit: 0, netRx: 0, netTx: 0, blkRead: 0, blkWrite: 0, pids: null,
+  };
+  if (t.state !== "running" || !t.stats) return base;
+  const wobble = 1 + 0.25 * Math.sin(ms / 7000);
+  return {
+    ...base,
+    cpuPercent: t.stats.cpuPercent * wobble,
+    memUsed: Math.round(t.stats.memUsedBytes * (0.98 + 0.02 * wobble)),
+    memLimit: t.stats.memLimitBytes,
+    netRx: ms * 1800,
+    netTx: ms * 640,
+    blkWrite: ms * 12,
+    pids: 12,
+  };
 }

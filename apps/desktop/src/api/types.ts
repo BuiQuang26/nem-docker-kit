@@ -224,3 +224,87 @@ export interface CommandError {
   /** Fingerprint presented by the server (hostKeyUnknown / hostKeyChanged). */
   hostKey?: string;
 }
+
+// ----- one container (crates/nem-core/src/detail.rs) -----
+
+export type ContainerAction = "start" | "stop" | "restart" | "kill" | "pause" | "unpause";
+
+export interface MountInfo {
+  kind: string;
+  name: string | null;
+  source: string;
+  destination: string;
+  readOnly: boolean;
+}
+
+export interface NetworkAttachment {
+  name: string;
+  ip: string | null;
+  gateway: string | null;
+  mac: string | null;
+  aliases: string[];
+}
+
+export interface ContainerDetail {
+  id: string;
+  name: string;
+  image: string;
+  imageId: string;
+  state: ContainerState;
+  startedAt: number | null;
+  finishedAt: number | null;
+  exitCode: number | null;
+  oomKilled: boolean;
+  error: string | null;
+  health: string | null;
+  restartCount: number;
+  restartPolicy: string;
+  created: number;
+  command: string;
+  workingDir: string | null;
+  user: string | null;
+  hostname: string | null;
+  tty: boolean;
+  /** `KEY=value`; may hold secrets, so the UI masks values. */
+  env: string[];
+  labels: Record<string, string>;
+  ports: PortMapping[];
+  mounts: MountInfo[];
+  networks: NetworkAttachment[];
+  compose: ComposeRef | null;
+  memoryLimit: number | null;
+  cpuLimit: number | null;
+  /** Whole inspect document, pretty-printed. */
+  raw: string;
+}
+
+export interface LogLine {
+  stream: "stdout" | "stderr";
+  /** RFC 3339, fixed nanoseconds, UTC: compares as a string. */
+  ts: string | null;
+  text: string;
+}
+
+export interface LogsQuery {
+  tail: number | null;
+  /** Only lines after this LogLine.ts (following). */
+  after: string | null;
+  /** Unix seconds. */
+  since: number | null;
+}
+
+/** One stats sample; counters are cumulative. */
+export interface ContainerStats {
+  readMs: number;
+  cpuPercent: number | null;
+  cpuTotal: number;
+  systemCpu: number;
+  onlineCpus: number;
+  memUsed: number;
+  memLimit: number;
+  netRx: number;
+  netTx: number;
+  blkRead: number;
+  blkWrite: number;
+  pids: number | null;
+}

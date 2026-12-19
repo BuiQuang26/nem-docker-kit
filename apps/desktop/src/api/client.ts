@@ -3,11 +3,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { mockInvoke } from "./mock";
 import type {
   AgentKey,
+  ContainerAction,
+  ContainerDetail,
   ContainerGroup,
+  ContainerStats,
   DiskUsage,
   DockerEvent,
   HostStats,
   ImageSummary,
+  LogLine,
+  LogsQuery,
   ProbeReport,
   SecretStatus,
   ServerId,
@@ -35,6 +40,16 @@ export const api = {
   diskUsage: (serverId: ServerId) => call<DiskUsage>("disk_usage", { serverId }),
   recentEvents: (serverId: ServerId) => call<DockerEvent[]>("recent_events", { serverId }),
   hostStats: (serverId: ServerId) => call<HostStats>("host_stats", { serverId }),
+  containerAction: (serverId: ServerId, containerId: string, action: ContainerAction) =>
+    call<void>("container_action", { serverId, containerId, action }),
+  removeContainer: (serverId: ServerId, containerId: string, force: boolean, volumes: boolean) =>
+    call<void>("remove_container", { serverId, containerId, force, volumes }),
+  inspectContainer: (serverId: ServerId, containerId: string) =>
+    call<ContainerDetail>("inspect_container", { serverId, containerId }),
+  containerLogs: (serverId: ServerId, containerId: string, query: LogsQuery) =>
+    call<LogLine[]>("container_logs", { serverId, containerId, query }),
+  containerStats: (serverId: ServerId, containerId: string) =>
+    call<ContainerStats>("container_stats", { serverId, containerId }),
   connectServer: (serverId: ServerId) => call<ServerOverview>("connect_server", { serverId }),
   disconnectServer: (serverId: ServerId) => call<void>("disconnect_server", { serverId }),
   testConnection: (input: ServerInput) => call<ProbeReport>("test_connection", { input }),

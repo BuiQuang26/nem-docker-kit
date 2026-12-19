@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { ContainerGroup, ContainerSummary } from "../api/types";
+import type { ContainerGroup, ContainerSummary, ServerId } from "../api/types";
 import { formatBytes, formatPercent, formatPort, formatRelative } from "../lib/format";
+import { ActionMenu, type Verb, useContainerActions } from "./ContainerActions";
 import { Icon } from "./Icon";
 import { ContainerStateBadge } from "./Status";
 
@@ -41,11 +42,22 @@ function matchesQuery(c: ContainerSummary, q: string) {
 
 const HOT_CPU = 30;
 
-export function ContainersView({ groups }: { groups: ContainerGroup[] }) {
+const BULK: Verb[] = ["start", "stop", "restart", "remove"];
+
+interface Props {
+  serverId: ServerId;
+  production: boolean;
+  groups: ContainerGroup[];
+  onOpen: (containerId: string) => void;
+}
+
+export function ContainersView({ serverId, production, groups, onOpen }: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [grouped, setGrouped] = useState(true);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const actions = useContainerActions(serverId, production);
 
   const all = useMemo(() => groups.flatMap((g) => g.containers), [groups]);
   const counts = useMemo(
@@ -55,6 +67,22 @@ export function ContainersView({ groups }: { groups: ContainerGroup[] }) {
 
   const visible = (cs: ContainerSummary[]) =>
     cs.filter((c) => matches(c, filter) && matchesQuery(c, query.trim()));
+
+  // Containers that went away (removed elsewhere) drop out of the selection.
+  const selected = all.filter((c) => picked.has(c.id));
+  const toggle = (ids: string[], on: boolean) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  const runBulk = (verb: Verb) => {
+    actions.request(verb, selected);
+    if (verb === "remove") setPicked(new Set());
+  };
 
   const shown: ContainerGroup[] = grouped
     ? groups
@@ -100,6 +128,27 @@ export function ContainersView({ groups }: { groups: ContainerGroup[] }) {
         </label>
       </div>
 
+      {selected.length > 0 && (
+        <div className="bulk-bar" role="region" aria-label={t("containers.bulkLabel")}>
+          <strong>{t("containers.selected", { count: selected.length })}</strong>
+          {BULK.map((v) => (
+            <button
+              key={v}
+              type="button"
+              className={v === "remove" ? "btn btn-sm btn-ghost-danger" : "btn btn-sm"}
+              disabled={actions.running}
+              onClick={() => runBulk(v)}
+            >
+              {t(`actions.verbs.${v}`)}
+            </button>
+          ))}
+          <button type="button" className="link" onClick={() => setPicked(new Set())}>
+            {t("containers.clearSelection")}
+          </button>
+        </div>
+      )}
+      {actions.failureBanner}
+
       <div className="groups">
         {shown.length === 0 && <div className="empty">{t("containers.empty")}</div>}
         {shown.map((g) => (
@@ -108,16 +157,35 @@ export function ContainersView({ groups }: { groups: ContainerGroup[] }) {
             group={g}
             total={groups.find((x) => x.project === g.project)?.containers.length ?? 0}
             title={g.project ?? (grouped ? t("containers.standalone") : t("containers.allContainers"))}
+            picked={picked}
+            busy={actions.busy}
+            onToggle={toggle}
+            onAction={(verb, c) => actions.request(verb, [c])}
+            onOpen={onOpen}
           />
         ))}
       </div>
+      {actions.dialog}
     </>
   );
 }
 
-function Group({ group, total, title }: { group: ContainerGroup; total: number; title: string }) {
+interface GroupProps {
+  group: ContainerGroup;
+  total: number;
+  title: string;
+  picked: Set<string>;
+  busy: Set<string>;
+  onToggle: (ids: string[], on: boolean) => void;
+  onAction: (verb: Verb, c: ContainerSummary) => void;
+  onOpen: (id: string) => void;
+}
+
+function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen }: GroupProps) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
+  const ids = group.containers.map((c) => c.id);
+  const pickedHere = ids.filter((id) => picked.has(id)).length;
 
   return (
     <section className="group" aria-label={title}>
@@ -143,7 +211,15 @@ function Group({ group, total, title }: { group: ContainerGroup; total: number; 
           <thead>
             <tr>
               <th scope="col" style={{ width: "40px" }}>
-                <input type="checkbox" aria-label={t("containers.selectAll")} />
+                <input
+                  type="checkbox"
+                  aria-label={t("containers.selectAllIn", { group: title })}
+                  checked={pickedHere > 0 && pickedHere === ids.length}
+                  ref={(el) => {
+                    if (el) el.indeterminate = pickedHere > 0 && pickedHere < ids.length;
+                  }}
+                  onChange={(e) => onToggle(ids, e.target.checked)}
+                />
               </th>
               <th scope="col" style={{ width: "22%" }}>{t("containers.cols.name")}</th>
               <th scope="col" style={{ width: "14%" }}>{t("containers.cols.status")}</th>
@@ -152,20 +228,33 @@ function Group({ group, total, title }: { group: ContainerGroup; total: number; 
               <th scope="col" style={{ width: "9%" }}>{t("containers.cols.cpu")}</th>
               <th scope="col" style={{ width: "10%" }}>{t("containers.cols.ram")}</th>
               <th scope="col" style={{ width: "10%" }}>{t("containers.cols.created")}</th>
-              <th scope="col" style={{ width: "48px" }}>
+              <th scope="col" style={{ width: "60px" }}>
                 <span className="sr-only">{t("containers.cols.actions")}</span>
               </th>
             </tr>
           </thead>
           <tbody>
             {group.containers.map((c) => (
-              <tr key={c.id}>
+              <tr key={c.id} aria-busy={busy.has(c.id) || undefined} className={busy.has(c.id) ? "busy" : undefined}>
                 <td>
-                  <input type="checkbox" aria-label={t("containers.select", { name: c.name })} />
+                  <input
+                    type="checkbox"
+                    aria-label={t("containers.select", { name: c.name })}
+                    checked={picked.has(c.id)}
+                    onChange={(e) => onToggle([c.id], e.target.checked)}
+                  />
                 </td>
-                <th scope="row">{c.name}</th>
+                <th scope="row">
+                  <button type="button" className="row-link" onClick={() => onOpen(c.id)} title={c.name}>
+                    {c.name}
+                  </button>
+                </th>
                 <td>
-                  <ContainerStateBadge state={c.state} exitCode={c.exitCode} />
+                  {busy.has(c.id) ? (
+                    <span className="state state-warn">{t("actions.working")}</span>
+                  ) : (
+                    <ContainerStateBadge state={c.state} exitCode={c.exitCode} />
+                  )}
                 </td>
                 <td className="mono" style={{ color: "var(--text-2)" }} title={c.image}>
                   {c.image}
@@ -181,13 +270,13 @@ function Group({ group, total, title }: { group: ContainerGroup; total: number; 
                 </td>
                 <td className="muted">{formatRelative(c.created, lang)}</td>
                 <td>
-                  <button
-                    type="button"
-                    className="btn btn-icon"
-                    aria-label={t("containers.actionsFor", { name: c.name })}
-                  >
-                    <Icon name="more" size={16} />
-                  </button>
+                  <ActionMenu
+                    target={c}
+                    disabled={busy.has(c.id)}
+                    label={t("containers.actionsFor", { name: c.name })}
+                    onOpen={() => onOpen(c.id)}
+                    onAction={(verb) => onAction(verb, c)}
+                  />
                 </td>
               </tr>
             ))}

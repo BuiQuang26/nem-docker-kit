@@ -12,11 +12,17 @@ use hyper::body::Bytes;
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use nem_core::{ContainerSummary, DiskUsage, DockerEvent, ImageSummary, ServerInfo};
+use nem_core::{
+    ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
+    ImageSummary, LogLine, LogsQuery, ServerInfo,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
-use crate::{DockerApi, DockerError, LISTED_EVENTS, parse};
+use crate::{
+    DockerApi, DockerError, LISTED_EVENTS, MAX_LOG_LINES, STOP_TIMEOUT_SECS, check_container_ref,
+    container, parse,
+};
 
 /// Opens a fresh byte stream to the Docker daemon.
 pub trait Connector: Send + Sync + 'static {
@@ -64,6 +70,11 @@ impl<C: Connector> HttpDocker<C> {
         self.request(Method::GET, path).await
     }
 
+    async fn versioned_get(&self, path: &str) -> Result<Bytes, DockerError> {
+        let path = self.versioned(path).await?;
+        self.get(&path).await
+    }
+
     /// Path prefixed with the negotiated API version, e.g. `/v1.47/info`.
     async fn versioned(&self, path: &str) -> Result<String, DockerError> {
         if let Some(v) = self.api_version.lock().await.as_ref() {
@@ -85,8 +96,10 @@ impl<C: Connector> HttpDocker<C> {
         let mut conn = self.conn.lock().await;
 
         // At most one retry: a kept-alive connection may have been closed by
-        // the daemon or by a dropped SSH channel. Only idempotent requests
-        // go through here for now.
+        // the daemon or by a dropped SSH channel. A GET is retried whenever
+        // the connection broke; anything else only when the request was
+        // never sent, so an action cannot run twice.
+        let idempotent = method == Method::GET;
         for attempt in 0..2 {
             let sender = match conn.as_mut() {
                 Some(s) if !s.is_closed() => s,
@@ -107,7 +120,7 @@ impl<C: Connector> HttpDocker<C> {
 
             let resp = match sender.send_request(req).await {
                 Ok(resp) => resp,
-                Err(e) if attempt == 0 && (e.is_canceled() || e.is_closed()) => {
+                Err(e) if attempt == 0 && (e.is_canceled() || (idempotent && e.is_closed())) => {
                     *conn = None;
                     continue;
                 }
@@ -122,7 +135,8 @@ impl<C: Connector> HttpDocker<C> {
                 .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?
                 .to_bytes();
 
-            if !status.is_success() {
+            // 304: "already started" / "already stopped".
+            if !status.is_success() && status != StatusCode::NOT_MODIFIED {
                 return Err(api_error(status, &body));
             }
             return Ok(body);
@@ -223,6 +237,82 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         }
         events.truncate(limit);
         Ok(events)
+    }
+
+    async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {
+        check_container_ref(id)?;
+        let wait = match action {
+            ContainerAction::Stop | ContainerAction::Restart => {
+                format!("?t={STOP_TIMEOUT_SECS}")
+            }
+            _ => String::new(),
+        };
+        let path = self
+            .versioned(&format!("/containers/{id}/{}{wait}", action.api_name()))
+            .await?;
+        self.request(Method::POST, &path).await.map(drop)
+    }
+
+    async fn remove_container(
+        &self,
+        id: &str,
+        force: bool,
+        volumes: bool,
+    ) -> Result<(), DockerError> {
+        check_container_ref(id)?;
+        let path = self
+            .versioned(&format!("/containers/{id}?force={force}&v={volumes}"))
+            .await?;
+        self.request(Method::DELETE, &path).await.map(drop)
+    }
+
+    async fn inspect_container(&self, id: &str) -> Result<ContainerDetail, DockerError> {
+        check_container_ref(id)?;
+        container::inspect_from_json(
+            &self
+                .versioned_get(&format!("/containers/{id}/json"))
+                .await?,
+        )
+    }
+
+    async fn container_logs(
+        &self,
+        id: &str,
+        query: &LogsQuery,
+    ) -> Result<Vec<LogLine>, DockerError> {
+        check_container_ref(id)?;
+        let tail = query.tail.unwrap_or(MAX_LOG_LINES).min(MAX_LOG_LINES);
+        let mut path = format!("/containers/{id}/logs?stdout=true&stderr=true&timestamps=true");
+        match query.after.as_deref().and_then(container::since_param) {
+            // Following: everything after the last line seen.
+            Some(since) => path.push_str(&format!("&since={since}&tail={MAX_LOG_LINES}")),
+            None => {
+                path.push_str(&format!("&tail={tail}"));
+                if let Some(since) = query.since {
+                    path.push_str(&format!("&since={since}"));
+                }
+            }
+        }
+        let mut lines = container::logs_from_bytes(&self.versioned_get(&path).await?);
+        // `since` is inclusive: drop what the caller already has.
+        if let Some(after) = &query.after {
+            lines.retain(|l| l.ts.as_ref().is_none_or(|ts| ts > after));
+        }
+        Ok(lines)
+    }
+
+    async fn container_stats(&self, id: &str) -> Result<ContainerStats, DockerError> {
+        check_container_ref(id)?;
+        // one-shot: answer at once instead of waiting a second for a second
+        // sample; the UI computes CPU % from two polls. Older daemons ignore
+        // it and wait.
+        container::stats_from_json(
+            &self
+                .versioned_get(&format!(
+                    "/containers/{id}/stats?stream=false&one-shot=true"
+                ))
+                .await?,
+        )
     }
 }
 
