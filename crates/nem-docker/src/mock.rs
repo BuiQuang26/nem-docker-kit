@@ -17,8 +17,8 @@ use nem_core::{
 };
 
 use crate::{
-    ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENTS,
-    MAX_EVENT_WINDOW_SECS, MAX_LOG_LINES, check_compose_target, check_container_ref,
+    ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, LISTED_EVENTS,
+    MAX_EVENT_WINDOW_SECS, MAX_EVENTS, MAX_LOG_LINES, check_compose_target, check_container_ref,
     check_image_ref, check_network_ref, check_volume_name, is_noisy_event,
 };
 
@@ -497,10 +497,7 @@ impl MockDocker {
                 fake_id("net:shop-api_default"),
                 "shop-api_default",
                 None,
-                &[
-                    ("container", "shop-api-worker-1"),
-                    ("type", "bridge"),
-                ],
+                &[("container", "shop-api-worker-1"), ("type", "bridge")],
             ),
             ev(
                 2 * HOUR,
@@ -2199,14 +2196,14 @@ impl ComposeApi for MockDocker {
         let mut lines = Vec::new();
         {
             let mut list = self.list();
-            if action == ComposeAction::Up {
-                if let Some(mut back) = self.compose_store().down.remove(&project.name) {
-                    for c in &mut back {
-                        c.state = ContainerState::Created;
-                        lines.push(format!(" Container {}  Created", c.name));
-                    }
-                    list.extend(back);
+            if action == ComposeAction::Up
+                && let Some(mut back) = self.compose_store().down.remove(&project.name)
+            {
+                for c in &mut back {
+                    c.state = ContainerState::Created;
+                    lines.push(format!(" Container {}  Created", c.name));
                 }
+                list.extend(back);
             }
             if action == ComposeAction::Down {
                 let (gone, kept): (Vec<_>, Vec<_>) = list.drain(..).partition(|c| ours(c));

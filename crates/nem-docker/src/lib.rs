@@ -356,8 +356,7 @@ pub const ALLOWED_EVENT_KINDS: &[&str] = &[
 
 /// High-frequency plumbing actions omitted unless `include_noisy` is set.
 pub fn is_noisy_event(action: &str) -> bool {
-    action.starts_with("exec_")
-        || matches!(action, "attach" | "detach" | "resize" | "top" | "copy")
+    action.starts_with("exec_") || matches!(action, "attach" | "detach" | "resize" | "top" | "copy")
 }
 
 /// Event actions worth listing on the Overview screen. `kill`, `stop`,

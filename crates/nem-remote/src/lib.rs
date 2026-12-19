@@ -334,10 +334,10 @@ pub async fn connect(
         let session = session.clone();
         let slot = compose_version.clone();
         tokio::spawn(async move {
-            if let Ok(out) = session.exec("docker compose version --short").await {
-                if out.success() {
-                    let _ = slot.set(out.stdout_trimmed());
-                }
+            if let Ok(out) = session.exec("docker compose version --short").await
+                && out.success()
+            {
+                let _ = slot.set(out.stdout_trimmed());
             }
         });
     }

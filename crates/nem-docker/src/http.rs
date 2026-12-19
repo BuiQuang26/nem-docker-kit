@@ -22,7 +22,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
 use crate::{
-    ALLOWED_EVENT_KINDS, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENTS, MAX_EVENT_WINDOW_SECS,
+    ALLOWED_EVENT_KINDS, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENT_WINDOW_SECS, MAX_EVENTS,
     MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, STOP_TIMEOUT_SECS, check_container_ref,
     check_image_ref, check_network_ref, check_volume_name, container, image, is_noisy_event,
     network, parse, volume,
@@ -336,12 +336,17 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
                 ))
                 .await?
             }
-            None => self
-                .versioned(&format!("/events?since={since}&until={now}"))
-                .await?,
+            None => {
+                self.versioned(&format!("/events?since={since}&until={now}"))
+                    .await?
+            }
         };
         let mut events = parse::events_from_json(&self.get(&path).await?)?;
-        if let Some(after_nano) = query.after_nano.as_deref().and_then(|s| s.parse::<i64>().ok()) {
+        if let Some(after_nano) = query
+            .after_nano
+            .as_deref()
+            .and_then(|s| s.parse::<i64>().ok())
+        {
             events.retain(|e| {
                 e.time_nano
                     .as_deref()

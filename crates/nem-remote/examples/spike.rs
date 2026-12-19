@@ -59,9 +59,8 @@ fn parse_args() -> Result<Args, String> {
             "--trusted" => a.trusted = Some(val()?),
             "--password-env" => {
                 let var = val()?;
-                a.auth = SshAuth::password(
-                    std::env::var(&var).map_err(|_| format!("${var} not set"))?,
-                );
+                a.auth =
+                    SshAuth::password(std::env::var(&var).map_err(|_| format!("${var} not set"))?);
             }
             other => return Err(format!("unknown flag {other}")),
         }

@@ -656,16 +656,16 @@ impl AppState {
         }
         let id = profile.id.clone();
 
-        if matches!(profile.auth, AuthMethod::Password) && secret.is_none() {
-            if !is_existing
+        if matches!(profile.auth, AuthMethod::Password)
+            && secret.is_none()
+            && (!is_existing
                 || input.clear_secret
                 || self
                     .secret(&SecretKey::SshPassword(id.clone()))
                     .await?
-                    .is_none()
-            {
-                return Err(CommandError::invalid("secret", "password is required"));
-            }
+                    .is_none())
+        {
+            return Err(CommandError::invalid("secret", "password is required"));
         }
 
         let secret_changed = secret.is_some() || input.clear_secret;

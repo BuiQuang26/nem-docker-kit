@@ -7,7 +7,7 @@
 **A lightweight, agentless desktop client for managing Docker on remote servers over SSH.**
 
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
-[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Rust 1.92+](https://img.shields.io/badge/Rust-1.92%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=11141A)](https://react.dev/)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2012%2B%20%7C%20Windows%2010%2F11-4B5563)](#prerequisites)
 
@@ -97,7 +97,7 @@ flowchart LR
 
 ### Prerequisites
 
-- **Rust** `1.85+` (Edition 2024) via [`rustup`](https://rustup.rs/)
+- **Rust** `1.92+` (Edition 2024) via [`rustup`](https://rustup.rs/)
 - **Node.js** LTS + `npm`
 - **macOS (`12+`)**: Xcode Command Line Tools (`xcode-select --install`)
 - **Windows (`10/11`)**: WebView2 (preinstalled on Windows 10/11) and Visual Studio C++ Build Tools
@@ -132,7 +132,7 @@ cd apps/desktop
 npm run tauri build
 ```
 
-This generates native installers under `apps/desktop/src-tauri/target/release/bundle/`:
+This generates native installers under `target/release/bundle/`:
 - **macOS**: `.app`, `.dmg`
 - **Windows**: `.msi`, `.exe`
 

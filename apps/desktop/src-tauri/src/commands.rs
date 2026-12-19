@@ -648,13 +648,13 @@ async fn list_volumes_impl(
 fn clean_volume_spec(spec: VolumeCreate) -> Result<VolumeCreate, CommandError> {
     let some = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let name = some(spec.name);
-    if let Some(n) = &name {
-        if !is_valid_volume_name(n) {
-            return Err(CommandError::invalid(
-                "name",
-                format!("invalid volume name {n:?}"),
-            ));
-        }
+    if let Some(n) = &name
+        && !is_valid_volume_name(n)
+    {
+        return Err(CommandError::invalid(
+            "name",
+            format!("invalid volume name {n:?}"),
+        ));
     }
     let driver = some(spec.driver);
     if driver
@@ -874,13 +874,13 @@ async fn connect_network_impl(
         ));
     }
     let ipv4 = trimmed(spec.ipv4);
-    if let Some(ip) = &ipv4 {
-        if nem_core::network::parse_ipv4(ip).is_none() {
-            return Err(CommandError::invalid(
-                "ipv4",
-                format!("invalid IPv4 address {ip:?}"),
-            ));
-        }
+    if let Some(ip) = &ipv4
+        && nem_core::network::parse_ipv4(ip).is_none()
+    {
+        return Err(CommandError::invalid(
+            "ipv4",
+            format!("invalid IPv4 address {ip:?}"),
+        ));
     }
     tracing::info!(server = %id, network, container, "connect network");
     let spec = NetworkConnect {
@@ -1460,8 +1460,8 @@ mod tests {
 
     #[tokio::test]
     async fn new_server_never_inherits_orphaned_keychain_secret() {
-        use std::sync::Arc;
         use nem_secrets::{MemorySecretStore, SecretKey, SecretStore};
+        use std::sync::Arc;
 
         let secrets = Arc::new(MemorySecretStore::persistent_for_tests());
         // Pre-populate an orphaned keychain entry for slug "web-01".
@@ -1486,9 +1486,9 @@ mod tests {
 
     #[tokio::test]
     async fn failing_keychain_leaves_sqlite_untouched_on_save_and_delete() {
+        use nem_secrets::{SecretError, SecretKey, SecretStore, SecretString};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
-        use nem_secrets::{SecretError, SecretKey, SecretStore, SecretString};
 
         struct ToggleFailStore {
             fail: AtomicBool,

@@ -138,10 +138,10 @@ pub fn pull_result_from_stream(reference: &str, body: &[u8]) -> Result<PullResul
         }
         // Per-layer lines ("Downloading", "Pull complete") carry an id;
         // the summary lines at the end do not.
-        if v.get("id").is_none() {
-            if let Some(status) = str_at(&v, "/status") {
-                last_status = status.to_owned();
-            }
+        if v.get("id").is_none()
+            && let Some(status) = str_at(&v, "/status")
+        {
+            last_status = status.to_owned();
         }
     }
     Ok(PullResult {
