@@ -168,3 +168,15 @@ impl From<russh::Error> for SshError {
         Self::Protocol(e.to_string())
     }
 }
+
+/// Formats a TCP connect I/O error, adding a macOS Local Network privacy hint
+/// when macOS blocks a LAN connection with `EHOSTUNREACH` (os error 65).
+pub fn format_connect_io_error(err: &std::io::Error) -> String {
+    #[cfg(target_os = "macos")]
+    if err.raw_os_error() == Some(65) {
+        return format!(
+            "{err} — on macOS, allow Local Network access in System Settings > Privacy & Security > Local Network"
+        );
+    }
+    err.to_string()
+}

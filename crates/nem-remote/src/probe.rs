@@ -146,7 +146,7 @@ pub async fn probe(
             steps.push(
                 StepId::Tcp,
                 StepStatus::Failed,
-                format!("{addr}: {e}"),
+                format!("{addr}: {}", nem_ssh::format_connect_io_error(&e)),
                 None,
             );
             return steps.finish(None, None);

@@ -147,7 +147,7 @@ impl SshSession {
                     russh::Error::IO(io) => SshError::Unreachable {
                         host: target.host.clone(),
                         port: target.port,
-                        reason: io.to_string(),
+                        reason: crate::format_connect_io_error(&io),
                     },
                     other => other.into(),
                 });
