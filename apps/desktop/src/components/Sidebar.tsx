@@ -9,9 +9,10 @@ interface Props {
   servers: ServerListItem[];
   selectedId: ServerId | null;
   onSelect: (id: ServerId) => void;
+  onAdd: () => void;
 }
 
-export function Sidebar({ servers, selectedId, onSelect }: Props) {
+export function Sidebar({ servers, selectedId, onSelect, onAdd }: Props) {
   const { t, i18n } = useTranslation();
 
   // Keep the order groups first appear in (profiles are stored in user order).
@@ -48,6 +49,7 @@ export function Sidebar({ servers, selectedId, onSelect }: Props) {
       </button>
 
       <div>
+        {servers.length === 0 && <p className="sidebar-empty">{t("sidebar.empty")}</p>}
         {[...groups].map(([group, items]) => (
           <div key={group}>
             <div className="server-group-title">{group}</div>
@@ -68,7 +70,7 @@ export function Sidebar({ servers, selectedId, onSelect }: Props) {
         ))}
       </div>
 
-      <button className="btn add-server" type="button">
+      <button className="btn add-server" type="button" onClick={onAdd}>
         <Icon name="plus" />
         {t("sidebar.addServer")}
       </button>

@@ -1,10 +1,15 @@
 //! Local persistence for NEM Docker Kit.
 //!
-//! [`ProfileStore`] is the seam the app uses. [`MemoryProfileStore`] backs it
-//! for now; a SQLite implementation (profiles, settings, audit log, with
-//! migrations) replaces it in phase 1. Secrets never go here: see `nem-secrets`.
+//! [`ProfileStore`] and [`KnownHostStore`] are the seams the app uses.
+//! [`SqliteStore`] backs them in the app; [`MemoryProfileStore`] in tests and
+//! the demo. Secrets never go here: see `nem-secrets`.
 
+mod sqlite;
+
+use std::collections::HashMap;
 use std::sync::RwLock;
+
+pub use sqlite::SqliteStore;
 
 use nem_core::{ServerId, ServerProfile};
 
@@ -26,16 +31,25 @@ pub trait ProfileStore: Send + Sync {
     fn remove(&self, id: &ServerId) -> Result<(), StorageError>;
 }
 
+/// Host key fingerprints the user has trusted, per server.
+pub trait KnownHostStore: Send + Sync {
+    fn host_key(&self, id: &ServerId) -> Result<Option<String>, StorageError>;
+    fn set_host_key(&self, id: &ServerId, fingerprint: &str) -> Result<(), StorageError>;
+    fn forget_host_key(&self, id: &ServerId) -> Result<(), StorageError>;
+}
+
 /// In-memory store, keeps insertion order.
 #[derive(Debug, Default)]
 pub struct MemoryProfileStore {
     profiles: RwLock<Vec<ServerProfile>>,
+    known_hosts: RwLock<HashMap<ServerId, String>>,
 }
 
 impl MemoryProfileStore {
     pub fn new(profiles: Vec<ServerProfile>) -> Self {
         Self {
             profiles: RwLock::new(profiles),
+            known_hosts: RwLock::default(),
         }
     }
 
@@ -85,6 +99,31 @@ impl ProfileStore for MemoryProfileStore {
         if all.len() == before {
             return Err(StorageError::NotFound(id.clone()));
         }
+        self.known_hosts.write().map_err(Self::lock_err)?.remove(id);
+        Ok(())
+    }
+}
+
+impl KnownHostStore for MemoryProfileStore {
+    fn host_key(&self, id: &ServerId) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .known_hosts
+            .read()
+            .map_err(Self::lock_err)?
+            .get(id)
+            .cloned())
+    }
+
+    fn set_host_key(&self, id: &ServerId, fingerprint: &str) -> Result<(), StorageError> {
+        self.known_hosts
+            .write()
+            .map_err(Self::lock_err)?
+            .insert(id.clone(), fingerprint.to_owned());
+        Ok(())
+    }
+
+    fn forget_host_key(&self, id: &ServerId) -> Result<(), StorageError> {
+        self.known_hosts.write().map_err(Self::lock_err)?.remove(id);
         Ok(())
     }
 }
@@ -112,8 +151,40 @@ mod tests {
     }
 
     #[test]
-    fn crud() {
-        let store = MemoryProfileStore::default();
+    fn memory_store() {
+        crud(&MemoryProfileStore::default());
+    }
+
+    #[test]
+    fn sqlite_store() {
+        crud(&SqliteStore::open_in_memory().unwrap());
+    }
+
+    #[test]
+    fn sqlite_persists_across_reopen_and_keeps_order() {
+        let dir = std::env::temp_dir().join(format!("nem-storage-test-{}", std::process::id()));
+        let path = dir.join("nested/app.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            let store = SqliteStore::open(&path).unwrap();
+            store.insert(profile("b")).unwrap();
+            store.insert(profile("a")).unwrap();
+            store
+                .set_host_key(&ServerId::new("a"), "SHA256:abc")
+                .unwrap();
+        }
+        let store = SqliteStore::open(&path).unwrap();
+        let ids: Vec<_> = store.list().unwrap().into_iter().map(|p| p.id.0).collect();
+        assert_eq!(ids, ["b", "a"]);
+        assert_eq!(
+            store.host_key(&ServerId::new("a")).unwrap().as_deref(),
+            Some("SHA256:abc")
+        );
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn crud<S: ProfileStore + KnownHostStore>(store: &S) {
         store.insert(profile("a")).unwrap();
         assert!(matches!(
             store.insert(profile("a")),
@@ -125,8 +196,19 @@ mod tests {
         store.update(a).unwrap();
         assert_eq!(store.list().unwrap()[0].name, "renamed");
 
-        store.remove(&ServerId::new("a")).unwrap();
+        let a = ServerId::new("a");
+        assert_eq!(store.host_key(&a).unwrap(), None);
+        store.set_host_key(&a, "SHA256:one").unwrap();
+        store.set_host_key(&a, "SHA256:two").unwrap();
+        assert_eq!(store.host_key(&a).unwrap().as_deref(), Some("SHA256:two"));
+
+        store.remove(&a).unwrap();
         assert!(store.list().unwrap().is_empty());
+        assert_eq!(
+            store.host_key(&a).unwrap(),
+            None,
+            "host key removed with server"
+        );
         assert!(matches!(
             store.remove(&ServerId::new("a")),
             Err(StorageError::NotFound(_))

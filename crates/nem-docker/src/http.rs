@@ -1,0 +1,236 @@
+//! Docker Engine API over any byte stream (HTTP/1.1, keep-alive).
+//!
+//! The stream comes from a [`Connector`]: an SSH-forwarded Unix socket,
+//! `docker system dial-stdio`, or a local socket in tests. One connection is
+//! kept open and reused, so each request costs one round trip.
+
+use std::future::Future;
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::client::conn::http1::{self, SendRequest};
+use hyper::{Method, Request, StatusCode};
+use hyper_util::rt::TokioIo;
+use nem_core::{ContainerSummary, ServerInfo};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex;
+
+use crate::{DockerApi, DockerError, parse};
+
+/// Opens a fresh byte stream to the Docker daemon.
+pub trait Connector: Send + Sync + 'static {
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+
+    fn connect(&self) -> impl Future<Output = Result<Self::Stream, DockerError>> + Send;
+}
+
+pub struct HttpDocker<C: Connector> {
+    connector: C,
+    conn: Mutex<Option<SendRequest<Full<Bytes>>>>,
+    /// API version negotiated with the daemon (`ApiVersion` of `/version`).
+    api_version: Mutex<Option<String>>,
+    timeout: Duration,
+}
+
+impl<C: Connector> HttpDocker<C> {
+    pub fn new(connector: C) -> Self {
+        Self {
+            connector,
+            conn: Mutex::new(None),
+            api_version: Mutex::new(None),
+            timeout: Duration::from_secs(30),
+        }
+    }
+
+    pub fn connector(&self) -> &C {
+        &self.connector
+    }
+
+    /// `GET /_ping`: cheapest check that the daemon answers.
+    pub async fn ping(&self) -> Result<(), DockerError> {
+        let body = self.get("/_ping").await?;
+        if body.as_ref() == b"OK" {
+            Ok(())
+        } else {
+            Err(DockerError::Transport(format!(
+                "unexpected /_ping answer: {}",
+                String::from_utf8_lossy(&body)
+            )))
+        }
+    }
+
+    pub async fn get(&self, path: &str) -> Result<Bytes, DockerError> {
+        self.request(Method::GET, path).await
+    }
+
+    /// Path prefixed with the negotiated API version, e.g. `/v1.47/info`.
+    async fn versioned(&self, path: &str) -> Result<String, DockerError> {
+        if let Some(v) = self.api_version.lock().await.as_ref() {
+            return Ok(format!("/v{v}{path}"));
+        }
+        let version = parse::version_from_json(&self.get("/version").await?)?;
+        let prefixed = format!("/v{}{path}", version.api_version);
+        *self.api_version.lock().await = Some(version.api_version);
+        Ok(prefixed)
+    }
+
+    async fn request(&self, method: Method, path: &str) -> Result<Bytes, DockerError> {
+        tokio::time::timeout(self.timeout, self.request_inner(method, path))
+            .await
+            .map_err(|_| DockerError::Transport(format!("{path}: timed out")))?
+    }
+
+    async fn request_inner(&self, method: Method, path: &str) -> Result<Bytes, DockerError> {
+        let mut conn = self.conn.lock().await;
+
+        // At most one retry: a kept-alive connection may have been closed by
+        // the daemon or by a dropped SSH channel. Only idempotent requests
+        // go through here for now.
+        for attempt in 0..2 {
+            let sender = match conn.as_mut() {
+                Some(s) if !s.is_closed() => s,
+                _ => conn.insert(self.open().await?),
+            };
+            if sender.ready().await.is_err() {
+                *conn = None;
+                continue;
+            }
+
+            let req = Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .header(hyper::header::HOST, "docker")
+                .header(hyper::header::USER_AGENT, "nem-docker-kit/0.1")
+                .body(Full::new(Bytes::new()))
+                .map_err(|e| DockerError::Transport(e.to_string()))?;
+
+            let resp = match sender.send_request(req).await {
+                Ok(resp) => resp,
+                Err(e) if attempt == 0 && (e.is_canceled() || e.is_closed()) => {
+                    *conn = None;
+                    continue;
+                }
+                Err(e) => return Err(DockerError::Transport(format!("{path}: {e}"))),
+            };
+
+            let status = resp.status();
+            let body = resp
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?
+                .to_bytes();
+
+            if !status.is_success() {
+                return Err(api_error(status, &body));
+            }
+            return Ok(body);
+        }
+        Err(DockerError::Transport(format!(
+            "{path}: connection closed twice"
+        )))
+    }
+
+    async fn open(&self) -> Result<SendRequest<Full<Bytes>>, DockerError> {
+        let stream = self.connector.connect().await?;
+        let (sender, connection) = http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|e| DockerError::Transport(format!("HTTP handshake: {e}")))?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::debug!("docker connection ended: {e}");
+            }
+        });
+        Ok(sender)
+    }
+}
+
+fn api_error(status: StatusCode, body: &[u8]) -> DockerError {
+    #[derive(serde::Deserialize)]
+    struct Msg {
+        message: String,
+    }
+    let message = serde_json::from_slice::<Msg>(body)
+        .map(|m| m.message)
+        .unwrap_or_else(|_| String::from_utf8_lossy(body).into_owned());
+    DockerError::Api {
+        status: status.as_u16(),
+        message,
+    }
+}
+
+impl<C: Connector> DockerApi for HttpDocker<C> {
+    async fn server_info(&self) -> Result<ServerInfo, DockerError> {
+        let version = parse::version_from_json(&self.get("/version").await?)?;
+        *self.api_version.lock().await = Some(version.api_version.clone());
+        let info_path = format!("/v{}/info", version.api_version);
+        let info = parse::info_from_json(&self.get(&info_path).await?)?;
+        Ok(ServerInfo {
+            docker_version: version.version,
+            api_version: version.api_version,
+            os: info.operating_system,
+            compose_version: None, // not in the Engine API; filled by the caller
+            containers_total: info.containers,
+            containers_running: info.containers_running,
+            images: info.images,
+        })
+    }
+
+    async fn list_containers(&self, all: bool) -> Result<Vec<ContainerSummary>, DockerError> {
+        let path = self
+            .versioned(&format!("/containers/json?all={all}"))
+            .await?;
+        parse::containers_from_json(&self.get(&path).await?)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    /// Fake daemon: answers each request on the stream in order.
+    struct Canned(std::sync::Mutex<Vec<&'static str>>);
+
+    impl Connector for Canned {
+        type Stream = UnixStream;
+
+        async fn connect(&self) -> Result<UnixStream, DockerError> {
+            let (client, mut server) =
+                UnixStream::pair().map_err(|e| DockerError::Transport(e.to_string()))?;
+            let bodies: Vec<_> = std::mem::take(&mut *self.0.lock().unwrap());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                for body in bodies {
+                    // One read per request is enough for these tiny GETs.
+                    if server.read(&mut buf).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if server.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            Ok(client)
+        }
+    }
+
+    #[tokio::test]
+    async fn reuses_one_connection_for_several_requests() {
+        let docker = HttpDocker::new(Canned(std::sync::Mutex::new(vec![
+            "OK",
+            r#"{"Version":"27.3.1","ApiVersion":"1.47"}"#,
+            r#"[{"Id":"abc","Names":["/web"],"Image":"nginx","State":"running","Status":"Up"}]"#,
+        ])));
+        docker.ping().await.unwrap();
+        let list = docker.list_containers(true).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "web");
+    }
+}

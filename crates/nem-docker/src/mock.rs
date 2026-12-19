@@ -192,6 +192,12 @@ impl MockDocker {
     }
 }
 
+impl MockDocker {
+    pub fn container_count(&self) -> u32 {
+        self.containers.len() as u32
+    }
+}
+
 impl DockerApi for MockDocker {
     async fn server_info(&self) -> Result<ServerInfo, DockerError> {
         Ok(self.info.clone())

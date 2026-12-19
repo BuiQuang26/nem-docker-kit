@@ -7,4 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 nem-core.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true

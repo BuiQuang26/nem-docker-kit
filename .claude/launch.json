@@ -4,8 +4,8 @@
     {
       "name": "desktop-ui",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "apps/desktop", "run", "dev"],
-      "port": 1420
+      "runtimeArgs": ["--prefix", "apps/desktop", "run", "dev", "--", "--port", "1421"],
+      "port": 1421
     }
   ]
 }

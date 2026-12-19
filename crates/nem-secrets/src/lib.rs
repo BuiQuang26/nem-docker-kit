@@ -1,8 +1,8 @@
 //! Secrets for NEM Docker Kit.
 //!
 //! Passwords and key passphrases live only in the OS keychain
-//! (Windows Credential Manager, macOS Keychain), through the `keyring` crate
-//! in phase 1. [`MemorySecretStore`] stands in for tests and the mock app.
+//! (Windows Credential Manager, macOS Keychain) via [`KeychainStore`].
+//! [`MemorySecretStore`] stands in for tests and the demo.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -38,6 +38,45 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, key: &SecretKey) -> Result<Option<String>, SecretError>;
     fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError>;
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError>;
+}
+
+/// The OS keychain. Only available on macOS and Windows.
+#[derive(Debug, Default)]
+pub struct KeychainStore;
+
+impl KeychainStore {
+    /// `None` on platforms without a native backend wired in.
+    pub fn new() -> Option<Self> {
+        cfg!(any(target_os = "macos", windows)).then_some(Self)
+    }
+
+    fn entry(key: &SecretKey) -> Result<keyring::Entry, SecretError> {
+        keyring::Entry::new(SERVICE, &key.account())
+            .map_err(|e| SecretError::Unavailable(e.to_string()))
+    }
+}
+
+impl SecretStore for KeychainStore {
+    fn get(&self, key: &SecretKey) -> Result<Option<String>, SecretError> {
+        match Self::entry(key)?.get_password() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(SecretError::Unavailable(e.to_string())),
+        }
+    }
+
+    fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError> {
+        Self::entry(key)?
+            .set_password(value)
+            .map_err(|e| SecretError::Unavailable(e.to_string()))
+    }
+
+    fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
+        match Self::entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(SecretError::Unavailable(e.to_string())),
+        }
+    }
 }
 
 #[derive(Debug, Default)]

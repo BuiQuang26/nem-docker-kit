@@ -1,5 +1,7 @@
 {
-  "app": { "name": "NEM Docker Kit" },
+  "app": {
+    "name": "NEM Docker Kit"
+  },
   "sidebar": {
     "label": "Servers",
     "search": "Search or run a command…",
@@ -8,7 +10,8 @@
     "audit": "Activity log",
     "settings": "Settings",
     "language": "Language",
-    "noGroup": "Other"
+    "noGroup": "Other",
+    "empty": "No servers yet."
   },
   "conn": {
     "connected": "Connected · {{ms}} ms",
@@ -29,7 +32,16 @@
     "run": "Run container",
     "connect": "Connect",
     "offlineTitle": "Server is offline",
-    "offlineBody": "Connect to see the containers, images and logs of {{name}}."
+    "offlineBody": "Connect to see the containers, images and logs of {{name}}.",
+    "disconnect": "Disconnect",
+    "connecting": "Connecting…",
+    "failedTitle": "Could not connect",
+    "retry": "Retry",
+    "edit": "Edit",
+    "trustAndConnect": "Trust & connect",
+    "keyUnknownTitle": "Confirm the host key",
+    "keyUnknownBody": "This server has no trusted host key yet. Compare the fingerprint with the server's administrator before trusting it:",
+    "editServer": "Edit server"
   },
   "tabs": {
     "label": "Resources",
@@ -44,7 +56,12 @@
   "containers": {
     "filterLabel": "Filter containers",
     "filterPlaceholder": "Filter by name, image, port…",
-    "chips": { "all": "All", "running": "Running", "stopped": "Stopped", "error": "Errors" },
+    "chips": {
+      "all": "All",
+      "running": "Running",
+      "stopped": "Stopped",
+      "error": "Errors"
+    },
     "groupByCompose": "Group by Compose",
     "cols": {
       "name": "Name",
@@ -82,11 +99,113 @@
     "notConnected": "Server is not connected.",
     "serverNotFound": "Server not found.",
     "generic": "Something went wrong: {{message}}",
-    "retry": "Retry"
+    "retry": "Retry",
+    "sshUnreachable": "Cannot reach the server (check host, port and network).",
+    "sshAuth": "SSH authentication failed.",
+    "hostKeyChanged": "The server's host key has changed. This could be a man-in-the-middle attack: connection refused.",
+    "dockerUnavailable": "SSH works but Docker is not reachable (socket permissions, or Docker is not running).",
+    "notImplemented": "This is not supported yet.",
+    "busy": "Already connecting, please wait.",
+    "ssh": "SSH protocol error.",
+    "docker": "Docker returned an error.",
+    "hostKeyUnknown": "The server's host key has not been confirmed.",
+    "passwordRequired": "No password stored for this server. Edit the server to enter it.",
+    "readOnly": "Sample servers cannot be changed.",
+    "keychain": "Cannot access the OS keychain.",
+    "agentUnavailable": "Cannot read ssh-agent.",
+    "sshConfig": "Cannot read ~/.ssh/config.",
+    "invalid": "Some fields are not valid.",
+    "storage": "Could not save the data."
   },
   "comingSoon": {
     "title": "In progress",
     "body": "The {{screen}} screen is coming in a later release."
   },
-  "loading": "Loading…"
+  "loading": "Loading…",
+  "serverForm": {
+    "title": "Add server",
+    "editTitle": "Edit server",
+    "import": "Import from ~/.ssh/config",
+    "importEmpty": "No hosts in ~/.ssh/config.",
+    "close": "Close",
+    "name": "Display name",
+    "group": "Group",
+    "host": "Host / IP",
+    "port": "Port",
+    "user": "User",
+    "auth": "Authentication",
+    "authKind": {
+      "agent": "ssh-agent",
+      "keyFile": "Private key",
+      "password": "Password"
+    },
+    "agentFound": "Found {{count}} keys in the agent",
+    "agentHint": "(macOS: ssh-agent · Windows: OpenSSH Agent / Pageant)",
+    "agentAny": "Try every key in the agent",
+    "agentUnavailable": "Cannot read ssh-agent. Start ssh-agent and ssh-add, or use a private key.",
+    "keyPath": "Private key",
+    "passphrase": "Passphrase",
+    "optional": "Optional",
+    "savedSecret": "•••••• (saved, leave empty to keep)",
+    "savePassphrase": "Save the passphrase in the OS keychain",
+    "password": "Password",
+    "savePassword": "Save in the keychain (Windows Credential Manager / macOS Keychain)",
+    "advanced": "Advanced",
+    "proxyJump": "ProxyJump (bastion)",
+    "proxyJumpSoon": "ProxyJump comes in a later release: connecting will report it as unsupported.",
+    "transport": "Docker connection",
+    "transports": {
+      "auto": "Automatic (recommended)",
+      "socketForward": "Socket forward",
+      "dialStdio": "docker system dial-stdio",
+      "cli": "Docker CLI (coming soon)"
+    },
+    "dockerSocket": "Docker socket",
+    "production": "Mark as production (confirm dangerous actions)",
+    "allowSudo": "Allow sudo",
+    "test": "Test connection",
+    "runTest": "Test",
+    "rerun": "Run again",
+    "testing": "Testing…",
+    "testHint": "Runs each step: TCP → host key → SSH login → Docker socket access → Docker/Compose versions.",
+    "testStale": "Settings changed since the last test: run it again.",
+    "steps": {
+      "tcp": "TCP",
+      "hostKey": "Host key",
+      "auth": "SSH login",
+      "docker": "Docker access",
+      "dockerVersion": "Docker version",
+      "compose": "Docker Compose"
+    },
+    "stepStatus": {
+      "ok": "Passed",
+      "warn": "Needs attention",
+      "failed": "Failed",
+      "skipped": "Skipped"
+    },
+    "waitingForTrust": "waiting for you to trust the host key (password not sent yet)",
+    "keyNew": "First connection: compare the fingerprint with the server's administrator before trusting it.",
+    "keyNewPassword": "First connection: compare the fingerprint before trusting it. The password is only sent after you trust it.",
+    "keyTrusted": "Host key trusted",
+    "trustKey": "Trust host key",
+    "keyChanged": "The host key DIFFERS from the saved one. This could be a man-in-the-middle attack. Replace it only if you know the server was reinstalled.",
+    "replaceKey": "Replace with new key",
+    "trustFirst": "Trust the host key before saving",
+    "cancel": "Cancel",
+    "saveConnect": "Save & connect",
+    "saving": "Saving…",
+    "delete": "Delete server",
+    "deleteConfirm": "Delete {{name}} and its saved password?",
+    "keep": "No",
+    "invalid": {
+      "name": "Enter a display name.",
+      "host": "Enter a host or IP (without user@).",
+      "port": "Port must be 1–65535.",
+      "user": "Enter a user.",
+      "keyPath": "Enter the private key path.",
+      "secret": "Enter the password.",
+      "dockerSocket": "The socket path must be absolute."
+    },
+    "groupPlaceholder": "e.g. Production"
+  }
 }

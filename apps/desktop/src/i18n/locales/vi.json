@@ -1,5 +1,7 @@
 {
-  "app": { "name": "NEM Docker Kit" },
+  "app": {
+    "name": "NEM Docker Kit"
+  },
   "sidebar": {
     "label": "Danh sách server",
     "search": "Tìm hoặc chạy lệnh…",
@@ -8,7 +10,8 @@
     "audit": "Nhật ký thao tác",
     "settings": "Cài đặt",
     "language": "Ngôn ngữ",
-    "noGroup": "Khác"
+    "noGroup": "Khác",
+    "empty": "Chưa có server nào."
   },
   "conn": {
     "connected": "Đã kết nối · {{ms}} ms",
@@ -29,7 +32,16 @@
     "run": "Chạy container",
     "connect": "Kết nối",
     "offlineTitle": "Server đang ngoại tuyến",
-    "offlineBody": "Kết nối để xem container, image và log của {{name}}."
+    "offlineBody": "Kết nối để xem container, image và log của {{name}}.",
+    "disconnect": "Ngắt kết nối",
+    "connecting": "Đang kết nối…",
+    "failedTitle": "Không kết nối được",
+    "retry": "Thử lại",
+    "edit": "Sửa",
+    "trustAndConnect": "Tin cậy & kết nối",
+    "keyUnknownTitle": "Cần xác nhận host key",
+    "keyUnknownBody": "Server chưa có host key được tin cậy. Đối chiếu fingerprint với quản trị server trước khi tin cậy:",
+    "editServer": "Sửa server"
   },
   "tabs": {
     "label": "Tài nguyên",
@@ -44,7 +56,12 @@
   "containers": {
     "filterLabel": "Lọc container",
     "filterPlaceholder": "Lọc theo tên, image, port…",
-    "chips": { "all": "Tất cả", "running": "Đang chạy", "stopped": "Đã dừng", "error": "Lỗi" },
+    "chips": {
+      "all": "Tất cả",
+      "running": "Đang chạy",
+      "stopped": "Đã dừng",
+      "error": "Lỗi"
+    },
     "groupByCompose": "Nhóm theo Compose",
     "cols": {
       "name": "Tên",
@@ -82,11 +99,113 @@
     "notConnected": "Server chưa kết nối.",
     "serverNotFound": "Không tìm thấy server.",
     "generic": "Đã có lỗi: {{message}}",
-    "retry": "Thử lại"
+    "retry": "Thử lại",
+    "sshUnreachable": "Không kết nối được tới server (kiểm tra host, port, mạng).",
+    "sshAuth": "Xác thực SSH thất bại.",
+    "hostKeyChanged": "Host key của server đã thay đổi. Có thể có tấn công xen giữa: đã từ chối kết nối.",
+    "dockerUnavailable": "Đã vào được SSH nhưng không truy cập được Docker (quyền socket hoặc Docker chưa chạy).",
+    "notImplemented": "Tính năng này chưa được hỗ trợ.",
+    "busy": "Đang kết nối, vui lòng chờ.",
+    "ssh": "Lỗi giao thức SSH.",
+    "docker": "Docker trả về lỗi.",
+    "hostKeyUnknown": "Chưa xác nhận host key của server.",
+    "passwordRequired": "Chưa có mật khẩu cho server này. Hãy sửa server để nhập mật khẩu.",
+    "readOnly": "Server mẫu không sửa được.",
+    "keychain": "Không truy cập được Keychain của hệ điều hành.",
+    "agentUnavailable": "Không đọc được ssh-agent.",
+    "sshConfig": "Không đọc được ~/.ssh/config.",
+    "invalid": "Thông tin chưa hợp lệ.",
+    "storage": "Không lưu được dữ liệu."
   },
   "comingSoon": {
     "title": "Đang phát triển",
     "body": "Màn hình {{screen}} sẽ có ở các bản tiếp theo."
   },
-  "loading": "Đang tải…"
+  "loading": "Đang tải…",
+  "serverForm": {
+    "title": "Thêm server",
+    "editTitle": "Sửa server",
+    "import": "Nhập từ ~/.ssh/config",
+    "importEmpty": "Không có host nào trong ~/.ssh/config.",
+    "close": "Đóng",
+    "name": "Tên hiển thị",
+    "group": "Nhóm",
+    "host": "Host / IP",
+    "port": "Port",
+    "user": "User",
+    "auth": "Xác thực",
+    "authKind": {
+      "agent": "ssh-agent",
+      "keyFile": "Private key",
+      "password": "Mật khẩu"
+    },
+    "agentFound": "Tìm thấy {{count}} key trong agent",
+    "agentHint": "(macOS: ssh-agent · Windows: OpenSSH Agent / Pageant)",
+    "agentAny": "Thử lần lượt mọi key trong agent",
+    "agentUnavailable": "Không đọc được ssh-agent. Hãy chạy ssh-agent và ssh-add, hoặc dùng private key.",
+    "keyPath": "Private key",
+    "passphrase": "Passphrase",
+    "optional": "Không bắt buộc",
+    "savedSecret": "•••••• (đã lưu, để trống để giữ nguyên)",
+    "savePassphrase": "Lưu passphrase trong Keychain của hệ điều hành",
+    "password": "Mật khẩu",
+    "savePassword": "Lưu trong Keychain (Windows Credential Manager / macOS Keychain)",
+    "advanced": "Nâng cao",
+    "proxyJump": "ProxyJump (bastion)",
+    "proxyJumpSoon": "ProxyJump sẽ được hỗ trợ ở bản sau: kết nối sẽ báo chưa hỗ trợ.",
+    "transport": "Cách kết nối Docker",
+    "transports": {
+      "auto": "Tự động (khuyên dùng)",
+      "socketForward": "Socket forward",
+      "dialStdio": "docker system dial-stdio",
+      "cli": "Docker CLI (sắp có)"
+    },
+    "dockerSocket": "Docker socket",
+    "production": "Đánh dấu production (hỏi lại trước thao tác nguy hiểm)",
+    "allowSudo": "Cho phép dùng sudo",
+    "test": "Kiểm tra kết nối",
+    "runTest": "Kiểm tra",
+    "rerun": "Chạy lại",
+    "testing": "Đang kiểm tra…",
+    "testHint": "Chạy thử từng bước: TCP → host key → đăng nhập SSH → quyền Docker socket → phiên bản Docker/Compose.",
+    "testStale": "Thông tin đã thay đổi sau lần kiểm tra trước: hãy chạy lại.",
+    "steps": {
+      "tcp": "TCP",
+      "hostKey": "Host key",
+      "auth": "Đăng nhập SSH",
+      "docker": "Truy cập Docker",
+      "dockerVersion": "Phiên bản Docker",
+      "compose": "Docker Compose"
+    },
+    "stepStatus": {
+      "ok": "Đạt",
+      "warn": "Cần chú ý",
+      "failed": "Lỗi",
+      "skipped": "Bỏ qua"
+    },
+    "waitingForTrust": "chờ bạn tin cậy host key (mật khẩu chưa được gửi)",
+    "keyNew": "Lần đầu kết nối: hãy đối chiếu fingerprint với quản trị server trước khi tin cậy.",
+    "keyNewPassword": "Lần đầu kết nối: đối chiếu fingerprint trước khi tin cậy. Mật khẩu chỉ được gửi sau khi bạn tin cậy.",
+    "keyTrusted": "Đã tin cậy host key",
+    "trustKey": "Tin cậy host key",
+    "keyChanged": "Host key KHÁC với key đã lưu. Có thể có tấn công xen giữa. Chỉ thay nếu bạn biết server vừa được cài lại.",
+    "replaceKey": "Thay bằng key mới",
+    "trustFirst": "Hãy tin cậy host key trước khi lưu",
+    "cancel": "Hủy",
+    "saveConnect": "Lưu & kết nối",
+    "saving": "Đang lưu…",
+    "delete": "Xoá server",
+    "deleteConfirm": "Xoá {{name}} cùng mật khẩu đã lưu?",
+    "keep": "Không",
+    "invalid": {
+      "name": "Hãy nhập tên hiển thị.",
+      "host": "Hãy nhập host hoặc IP (không kèm user@).",
+      "port": "Port phải từ 1 đến 65535.",
+      "user": "Hãy nhập user.",
+      "keyPath": "Hãy nhập đường dẫn private key.",
+      "secret": "Hãy nhập mật khẩu.",
+      "dockerSocket": "Đường dẫn socket phải là đường dẫn tuyệt đối."
+    },
+    "groupPlaceholder": "Ví dụ: Production"
+  }
 }

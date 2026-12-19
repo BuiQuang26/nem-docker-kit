@@ -1,7 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { mockInvoke } from "./mock";
-import type { ContainerGroup, ServerId, ServerListItem, ServerOverview } from "./types";
+import type {
+  AgentKey,
+  ContainerGroup,
+  ProbeReport,
+  SecretStatus,
+  ServerId,
+  ServerInput,
+  ServerListItem,
+  ServerOverview,
+  ServerProfile,
+  SshConfigHost,
+} from "./types";
 
 // Outside the Tauri window (plain `npm run dev` in a browser) there is no
 // backend, so fall back to the same sample data the Rust mock serves.
@@ -16,4 +27,15 @@ export const api = {
   serverOverview: (serverId: ServerId) => call<ServerOverview>("server_overview", { serverId }),
   listContainerGroups: (serverId: ServerId) =>
     call<ContainerGroup[]>("list_container_groups", { serverId }),
+  connectServer: (serverId: ServerId) => call<ServerOverview>("connect_server", { serverId }),
+  disconnectServer: (serverId: ServerId) => call<void>("disconnect_server", { serverId }),
+  testConnection: (input: ServerInput) => call<ProbeReport>("test_connection", { input }),
+  saveServer: (input: ServerInput) => call<ServerProfile>("save_server", { input }),
+  deleteServer: (serverId: ServerId) => call<void>("delete_server", { serverId }),
+  trustHostKey: (serverId: ServerId, fingerprint: string) =>
+    call<void>("trust_host_key", { serverId, fingerprint }),
+  serverSecretStatus: (serverId: ServerId) =>
+    call<SecretStatus>("server_secret_status", { serverId }),
+  listAgentKeys: () => call<AgentKey[]>("list_agent_keys"),
+  importSshConfig: () => call<SshConfigHost[]>("import_ssh_config"),
 };

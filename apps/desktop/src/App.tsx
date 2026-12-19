@@ -1,21 +1,29 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "./api/client";
-import type { CommandError, ServerId } from "./api/types";
+import type { CommandError, ServerId, ServerOverview, ServerProfile } from "./api/types";
 import { ContainersView } from "./components/ContainersView";
 import { ResourceTabs, type Tab } from "./components/ResourceTabs";
+import { ServerDialog } from "./components/ServerDialog";
 import { ServerHeader } from "./components/ServerHeader";
 import { Sidebar } from "./components/Sidebar";
 
+type DialogState = { mode: "add" } | { mode: "edit"; profile: ServerProfile } | null;
+
 export function App() {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [selected, setSelected] = useState<ServerId | null>(null);
   const [tab, setTab] = useState<Tab>("containers");
+  const [dialog, setDialog] = useState<DialogState>(null);
 
   const servers = useQuery({ queryKey: ["servers"], queryFn: api.listServers });
-  const serverId = selected ?? servers.data?.[0]?.profile.id ?? null;
+  const serverId =
+    (selected && servers.data?.some((s) => s.profile.id === selected) ? selected : null) ??
+    servers.data?.[0]?.profile.id ??
+    null;
 
   const overview = useQuery({
     queryKey: ["overview", serverId],
@@ -28,16 +36,67 @@ export function App() {
     queryKey: ["containers", serverId],
     queryFn: () => api.listContainerGroups(serverId!),
     enabled: serverId != null && connected,
+    // Until the Docker events stream lands, poll while the tab is open.
+    refetchInterval: 15_000,
   });
+
+  const refreshAll = () => queryClient.invalidateQueries();
+  const connect = useMutation({
+    mutationFn: (id: ServerId) => api.connectServer(id),
+    onSettled: refreshAll,
+  });
+  const disconnect = useMutation({
+    mutationFn: (id: ServerId) => api.disconnectServer(id),
+    onSettled: refreshAll,
+  });
+  const trustAndConnect = useMutation({
+    mutationFn: async ({ id, fingerprint }: { id: ServerId; fingerprint: string }) => {
+      await api.trustHostKey(id, fingerprint);
+      return api.connectServer(id);
+    },
+    onSettled: refreshAll,
+  });
+
+  const selectServer = (id: ServerId) => {
+    setSelected(id);
+    connect.reset();
+    trustAndConnect.reset();
+  };
+
+  const onSaved = (profile: ServerProfile) => {
+    setDialog(null);
+    selectServer(profile.id);
+    connect.mutate(profile.id);
+    void refreshAll();
+  };
+
+  const onDeleted = (id: ServerId) => {
+    setDialog(null);
+    if (selected === id) setSelected(null);
+    void refreshAll();
+  };
 
   const info = overview.data?.info;
   const counts = info ? { containers: info.containersTotal, images: info.images } : {};
+  const groupNames = [...new Set((servers.data ?? []).map((s) => s.profile.group))];
 
   return (
     <div className="shell">
-      <Sidebar servers={servers.data ?? []} selectedId={serverId} onSelect={setSelected} />
+      <Sidebar
+        servers={servers.data ?? []}
+        selectedId={serverId}
+        onSelect={selectServer}
+        onAdd={() => setDialog({ mode: "add" })}
+      />
       <main className="main">
-        {overview.data && <ServerHeader overview={overview.data} />}
+        {overview.data && (
+          <ServerHeader
+            overview={overview.data}
+            onDisconnect={() => disconnect.mutate(overview.data.profile.id)}
+            disconnecting={disconnect.isPending}
+            onEdit={() => setDialog({ mode: "edit", profile: overview.data.profile })}
+          />
+        )}
         {overview.data && connected && (
           <ResourceTabs active={tab} onChange={setTab} counts={counts} />
         )}
@@ -46,16 +105,30 @@ export function App() {
             <p className="empty">{t("loading")}</p>
           ) : servers.error || overview.error ? (
             <ErrorBox error={(servers.error ?? overview.error) as unknown} />
-          ) : overview.data && !connected ? (
+          ) : servers.data?.length === 0 ? (
             <div className="empty">
-              <h2>{t("server.offlineTitle")}</h2>
-              <p>{t("server.offlineBody", { name: overview.data.profile.name })}</p>
+              <h2>{t("sidebar.empty")}</h2>
               <p>
-                <button className="btn btn-primary" type="button">
-                  {t("server.connect")}
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  onClick={() => setDialog({ mode: "add" })}
+                >
+                  {t("sidebar.addServer")}
                 </button>
               </p>
             </div>
+          ) : overview.data && !connected ? (
+            <OfflinePanel
+              overview={overview.data}
+              connecting={connect.isPending || trustAndConnect.isPending}
+              error={(trustAndConnect.error ?? connect.error) as unknown}
+              onConnect={() => connect.mutate(overview.data.profile.id)}
+              onTrust={(fingerprint) =>
+                trustAndConnect.mutate({ id: overview.data.profile.id, fingerprint })
+              }
+              onEdit={() => setDialog({ mode: "edit", profile: overview.data.profile })}
+            />
           ) : tab !== "containers" ? (
             <div className="empty">
               <h2>{t("comingSoon.title")}</h2>
@@ -70,18 +143,101 @@ export function App() {
           )}
         </div>
       </main>
+      {dialog && (
+        <ServerDialog
+          key={dialog.mode === "edit" ? dialog.profile.id : "new"}
+          editing={dialog.mode === "edit" ? dialog.profile : undefined}
+          groups={groupNames}
+          onClose={() => setDialog(null)}
+          onSaved={onSaved}
+          onDeleted={onDeleted}
+        />
+      )}
     </div>
   );
 }
 
-function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const { t, i18n } = useTranslation();
+function OfflinePanel({
+  overview,
+  connecting,
+  error,
+  onConnect,
+  onTrust,
+  onEdit,
+}: {
+  overview: ServerOverview;
+  connecting: boolean;
+  error: unknown;
+  onConnect: () => void;
+  onTrust: (fingerprint: string) => void;
+  onEdit: () => void;
+}) {
+  const { t } = useTranslation();
+  const conn = overview.connection;
+  const e = error as Partial<CommandError> | null;
+  const failed = !connecting && (error != null || conn.state === "failed");
+  const detail = e?.message ?? (conn.state === "failed" ? conn.message : undefined);
+
+  // A saved server whose host key was never confirmed: show it and ask.
+  if (!connecting && e?.code === "hostKeyUnknown" && e.hostKey) {
+    const fingerprint = e.hostKey;
+    return (
+      <div className="empty">
+        <h2>{t("server.keyUnknownTitle")}</h2>
+        <p>{t("server.keyUnknownBody")}</p>
+        <p>
+          <code className="mono fingerprint">{fingerprint}</code>
+        </p>
+        <p>
+          <button className="btn btn-primary" type="button" onClick={() => onTrust(fingerprint)}>
+            {t("server.trustAndConnect")}
+          </button>
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="empty">
+      <h2>{failed ? t("server.failedTitle") : t("server.offlineTitle")}</h2>
+      {failed ? (
+        <>
+          {error != null && <p role="alert">{errorText(t, error)}</p>}
+          {detail && <p className="mono faint">{detail}</p>}
+        </>
+      ) : (
+        <p>{t("server.offlineBody", { name: overview.profile.name })}</p>
+      )}
+      <p className="empty-actions">
+        {!overview.builtin && failed && (
+          <button className="btn" type="button" onClick={onEdit}>
+            {t("server.editServer")}
+          </button>
+        )}
+        <button className="btn btn-primary" type="button" onClick={onConnect} disabled={connecting}>
+          {connecting ? t("server.connecting") : failed ? t("server.retry") : t("server.connect")}
+        </button>
+      </p>
+    </div>
+  );
+}
+
+type T = ReturnType<typeof useTranslation>["t"];
+
+function errorText(t: T, error: unknown): string {
   const e = error as Partial<CommandError> & { message?: string };
   const key = `errors.${e.code}`;
-  const text = e.code && i18n.exists(key) ? t(key) : t("errors.generic", { message: e.message ?? String(error) });
+  return e.code && t(key) !== key
+    ? t(key)
+    : t("errors.generic", { message: e.message ?? String(error) });
+}
+
+function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+  const { t } = useTranslation();
+  const e = error as Partial<CommandError>;
   return (
     <div className="empty" role="alert">
-      <p title={e.message}>{text}</p>
+      <p title={e.message}>{errorText(t, error)}</p>
       {onRetry && (
         <p>
           <button className="btn" type="button" onClick={onRetry}>

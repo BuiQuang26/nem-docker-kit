@@ -20,3 +20,6 @@ Thumbs.db
 .env
 .env.*
 .claude/settings.local.json
+
+# Local test host keys
+dev/test-server/keys/

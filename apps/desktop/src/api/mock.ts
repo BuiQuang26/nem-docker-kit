@@ -2,14 +2,18 @@
 // crates/nem-docker/src/mock.rs and src-tauri/src/state.rs.
 
 import type {
+  AgentKey,
   CommandError,
   ConnectionState,
   ContainerGroup,
   ContainerState,
   ContainerSummary,
   ServerInfo,
+  ProbeReport,
+  ServerInput,
   ServerListItem,
   ServerProfile,
+  SshConfigHost,
 } from "./types";
 
 const MB = 1024 * 1024;
@@ -40,6 +44,11 @@ const profiles: ServerProfile[] = [
   profile("staging-01", "Staging", "10.0.2.10", false),
   profile("nem-lab", "Lab", "192.168.1.50", false),
 ];
+
+const builtinIds = new Set(profiles.map((p) => p.id));
+const knownHosts: Record<string, string> = {};
+const savedSecrets = new Set<string>();
+const MOCK_HOST_KEY = "SHA256:7fQeLr2mN0pZcX4vB8yT1uW6sA9dK3hJ5gF0eRqKd0w";
 
 const connections: Record<string, ConnectionState> = {
   "prod-api-01": { state: "connected", latencyMs: 23, transport: "socketForward" },
@@ -139,7 +148,114 @@ function groupByCompose(containers: ContainerSummary[]): ContainerGroup[] {
   return groups;
 }
 
-const fail = (code: string, message: string): CommandError => ({ code, message });
+const fail = (code: string, message: string, extra?: Partial<CommandError>): CommandError => ({
+  code,
+  message,
+  ...extra,
+});
+
+function slug(name: string): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/đ/g, "d")
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "server";
+  let id = base;
+  for (let n = 2; profiles.some((p) => p.id === id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+function toProfile(input: ServerInput, id: string): ServerProfile {
+  const req = (v: string, field: string) => {
+    if (!v.trim()) throw fail("invalid", `${field} is required`, { field });
+    return v.trim();
+  };
+  const auth = input.auth;
+  if (auth.kind === "keyFile") req(auth.path, "keyPath");
+  if (input.port < 1 || input.port > 65535) throw fail("invalid", "port must be 1–65535", { field: "port" });
+  return {
+    id,
+    name: req(input.name, "name"),
+    group: input.group.trim() || "Servers",
+    host: req(input.host, "host"),
+    port: input.port,
+    user: req(input.user, "user"),
+    auth,
+    proxyJump: input.proxyJump?.trim() || null,
+    transport: input.transport,
+    dockerSocket: input.dockerSocket.trim() || "/var/run/docker.sock",
+    production: input.production,
+    allowSudo: input.allowSudo,
+  };
+}
+
+/** Fake probe: hosts ending in ".invalid" are unreachable, user "bad" fails login. */
+function probe(input: ServerInput): ProbeReport {
+  const p = toProfile(input, input.id ?? "");
+  const addr = `${p.host}:${p.port}`;
+  const skipped = (id: ProbeReport["steps"][number]["id"]) => ({ id, status: "skipped" as const, detail: "", ms: null });
+  if (p.host.endsWith(".invalid")) {
+    return {
+      ok: false,
+      hostKey: null,
+      hostKeyStatus: null,
+      steps: [
+        { id: "tcp", status: "failed", detail: `${addr}: Connection refused (os error 61)`, ms: null },
+        skipped("hostKey"), skipped("auth"), skipped("docker"), skipped("dockerVersion"), skipped("compose"),
+      ],
+    };
+  }
+  const trusted = input.trustedHostKey ?? (input.id ? knownHosts[input.id] : undefined);
+  const hostKeyStatus = !trusted ? "new" : trusted === MOCK_HOST_KEY ? "trusted" : "changed";
+  const keyStep = {
+    id: "hostKey" as const,
+    status: hostKeyStatus === "trusted" ? ("ok" as const) : hostKeyStatus === "new" ? ("warn" as const) : ("failed" as const),
+    detail: `ssh-ed25519 ${MOCK_HOST_KEY}`,
+    ms: null,
+  };
+  const hostKey = { algorithm: "ssh-ed25519", fingerprint: MOCK_HOST_KEY };
+  const stop = hostKeyStatus === "changed" || (hostKeyStatus === "new" && p.auth.kind === "password");
+  if (stop) {
+    return {
+      ok: false, hostKey, hostKeyStatus,
+      steps: [{ id: "tcp", status: "ok", detail: addr, ms: 18 }, keyStep, skipped("auth"), skipped("docker"), skipped("dockerVersion"), skipped("compose")],
+    };
+  }
+  if (p.user === "bad") {
+    return {
+      ok: false, hostKey, hostKeyStatus,
+      steps: [
+        { id: "tcp", status: "ok", detail: addr, ms: 18 }, keyStep,
+        { id: "auth", status: "failed", detail: `authentication failed for bad: key rejected`, ms: null },
+        skipped("docker"), skipped("dockerVersion"), skipped("compose"),
+      ],
+    };
+  }
+  return {
+    ok: true, hostKey, hostKeyStatus,
+    steps: [
+      { id: "tcp", status: "ok", detail: addr, ms: 18 },
+      keyStep,
+      { id: "auth", status: "ok", detail: `${p.user}@${p.host}`, ms: 142 },
+      { id: "docker", status: "ok", detail: `socket forward ${p.dockerSocket}`, ms: null },
+      { id: "dockerVersion", status: "ok", detail: "Docker 27.3.1 · API 1.47 · Ubuntu 24.04", ms: null },
+      { id: "compose", status: "ok", detail: "2.29.7", ms: null },
+    ],
+  };
+}
+
+const agentKeys: AgentKey[] = [
+  { algorithm: "ssh-ed25519", fingerprint: "SHA256:q8ZkVt3Lw9Yb2Nc5Xr7Hp1Jm4Gd6Sf0Ae8Ku3Ox2Fv", comment: "me@laptop" },
+  { algorithm: "rsa-sha2-512", fingerprint: "SHA256:Lm3PzQ7wE1rT5yU9iO2pA6sD4fG8hJ0kL3zX7cV9aQe", comment: "deploy-ci" },
+];
+
+const sshConfigHosts: SshConfigHost[] = [
+  { alias: "prod-api", hostName: "10.0.1.12", user: "deploy", port: 22, identityFile: "~/.ssh/prod_ed25519", proxyJump: null },
+  { alias: "staging", hostName: "staging.example.com", user: "deploy", port: null, identityFile: null, proxyJump: "bastion@jump.example.com:22" },
+];
 
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   await new Promise((r) => setTimeout(r, 120)); // feel a little like a network
@@ -149,22 +265,89 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
   switch (cmd) {
     case "list_servers":
       return profiles.map<ServerListItem>((pr) => ({
+        builtin: builtinIds.has(pr.id),
         profile: pr,
         connection: connections[pr.id] ?? { state: "disconnected" },
-        containerCount: hosts[pr.id]?.info.containersTotal ?? null,
+        containerCount:
+          connections[pr.id]?.state === "connected" ? (hosts[pr.id]?.info.containersTotal ?? null) : null,
       })) as T;
     case "server_overview":
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       return {
         profile: p,
         address: `${p.user}@${p.host}:${p.port}`,
-        connection: connections[p.id],
-        info: hosts[p.id]?.info ?? null,
+        connection: connections[p.id] ?? { state: "disconnected" },
+        info: connections[p.id]?.state === "connected" ? (hosts[p.id]?.info ?? null) : null,
+        builtin: builtinIds.has(p.id),
       } as T;
     case "list_container_groups":
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
-      if (!hosts[p.id]) throw fail("notConnected", `server ${id} is not connected`);
+      if (!hosts[p.id] || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
       return groupByCompose([...hosts[p.id].containers]) as T;
+    case "connect_server":
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (!builtinIds.has(p.id)) {
+        if (!knownHosts[p.id]) {
+          const message = `unknown host key for ${p.host} (${MOCK_HOST_KEY}): confirm it first`;
+          connections[p.id] = { state: "failed", message };
+          throw fail("hostKeyUnknown", message, { hostKey: MOCK_HOST_KEY });
+        }
+        // Saved servers "connect" to an empty sample host.
+        hosts[p.id] ??= {
+          info: { dockerVersion: "27.3.1", apiVersion: "1.47", os: "Ubuntu 24.04", composeVersion: "2.29.7", containersTotal: 1, containersRunning: 1, images: 2 },
+          containers: smallHost(p.id),
+        };
+      }
+      if (!hosts[p.id]) {
+        const message = `${p.name} is a sample server with no real host`;
+        connections[p.id] = { state: "failed", message };
+        throw fail("sshUnreachable", message);
+      }
+      connections[p.id] = { state: "connected", latencyMs: 20, transport: "socketForward" };
+      return mockInvoke<T>("server_overview", args);
+    case "disconnect_server":
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      connections[p.id] = { state: "disconnected" };
+      return undefined as T;
+    case "test_connection":
+      return probe(args!.input as ServerInput) as T;
+    case "save_server": {
+      const input = args!.input as ServerInput;
+      if (input.id && builtinIds.has(input.id)) throw fail("readOnly", `${input.id} is built in`);
+      const existing = input.id ? profiles.findIndex((x) => x.id === input.id) : -1;
+      if (input.id && existing < 0) throw fail("serverNotFound", `server ${input.id} not found`);
+      const saved = toProfile(input, input.id ?? slug(input.name));
+      if (saved.auth.kind === "password" && !input.secret && !savedSecrets.has(saved.id))
+        throw fail("invalid", "password is required", { field: "secret" });
+      if (existing >= 0) profiles[existing] = saved;
+      else profiles.push(saved);
+      if (input.trustedHostKey) knownHosts[saved.id] = input.trustedHostKey;
+      if (saved.auth.kind === "agent") savedSecrets.delete(saved.id);
+      else if (input.secret) savedSecrets.add(saved.id);
+      return saved as T;
+    }
+    case "delete_server":
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (builtinIds.has(p.id)) throw fail("readOnly", `${p.id} is built in`);
+      profiles.splice(profiles.indexOf(p), 1);
+      delete connections[p.id];
+      delete knownHosts[p.id];
+      return undefined as T;
+    case "trust_host_key":
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      knownHosts[p.id] = args!.fingerprint as string;
+      return undefined as T;
+    case "server_secret_status":
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      return {
+        password: p.auth.kind === "password" && savedSecrets.has(p.id),
+        passphrase: p.auth.kind === "keyFile" && savedSecrets.has(p.id),
+      } as T;
+    case "list_agent_keys":
+      return agentKeys as T;
+    case "import_ssh_config":
+      return sshConfigHosts as T;
     default:
       throw fail("unknownCommand", cmd);
   }

@@ -7,5 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 nem-core.workspace = true
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "rsa"] }
 serde.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time"] }
+tracing.workspace = true

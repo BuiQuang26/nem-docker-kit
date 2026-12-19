@@ -40,6 +40,36 @@ struct RawPort {
     protocol: String,
 }
 
+/// The fields of `GET /version` we use.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct VersionInfo {
+    pub version: String,
+    pub api_version: String,
+}
+
+pub fn version_from_json(body: &[u8]) -> Result<VersionInfo, DockerError> {
+    Ok(serde_json::from_slice(body)?)
+}
+
+/// The fields of `GET /info` we use.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct HostInfo {
+    #[serde(default)]
+    pub containers: u32,
+    #[serde(default)]
+    pub containers_running: u32,
+    #[serde(default)]
+    pub images: u32,
+    #[serde(default)]
+    pub operating_system: String,
+}
+
+pub fn info_from_json(body: &[u8]) -> Result<HostInfo, DockerError> {
+    Ok(serde_json::from_slice(body)?)
+}
+
 pub fn containers_from_json(body: &[u8]) -> Result<Vec<ContainerSummary>, DockerError> {
     let raw: Vec<RawContainer> = serde_json::from_slice(body)?;
     Ok(raw.into_iter().map(into_summary).collect())

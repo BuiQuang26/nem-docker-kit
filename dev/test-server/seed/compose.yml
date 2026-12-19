@@ -1,0 +1,11 @@
+# Sample stack started inside the test host by seed.sh.
+name: shop-api
+services:
+  web:
+    image: nginx:alpine
+    ports: ["8080:80"]
+  cache:
+    image: redis:alpine
+  worker:
+    image: alpine:3
+    command: ["sh", "-c", "while true; do echo \"$$(date) tick\"; sleep 2; done"]

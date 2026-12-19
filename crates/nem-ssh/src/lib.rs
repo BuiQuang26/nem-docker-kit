@@ -1,21 +1,26 @@
-//! SSH layer for NEM Docker Kit.
+//! SSH layer for NEM Docker Kit, built on `russh`.
 //!
-//! Planned (phase 0 spike, built on `russh`):
-//! - one long-lived session per server, many channels on it
-//!   (Docker API, logs, stats, exec, SFTP);
-//! - auth by ssh-agent (Unix socket / Windows OpenSSH pipe / Pageant),
-//!   key file or password, with secrets from `nem-secrets`;
-//! - host key verification against the app's own known_hosts (TOFU);
-//! - keepalive and reconnect with exponential backoff;
-//! - `direct-streamlocal` forwarding to the Docker socket, and
-//!   `docker system dial-stdio` as an exec fallback.
+//! One [`SshSession`] per server carries many channels: the Docker API
+//! (forwarded Unix socket or `docker system dial-stdio`), one-shot commands,
+//! and later logs, exec and SFTP.
 //!
-//! Today this crate only holds the types the rest of the app depends on.
+//! Not done yet: ProxyJump, persistent known_hosts, reconnect with backoff.
+
+mod auth;
+mod session;
+mod ssh_config;
+
+use std::path::PathBuf;
+use std::time::Duration;
 
 use nem_core::ServerProfile;
 use serde::{Deserialize, Serialize};
 
-/// Where and how to open an SSH session, derived from a [`ServerProfile`].
+pub use auth::{AgentKey, list_agent_keys};
+pub use session::{ExecOutput, SshSession, SshStream};
+pub use ssh_config::{SshConfigHost, parse_ssh_config, read_user_ssh_config};
+
+/// Where to open an SSH session, derived from a [`ServerProfile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {
     pub host: String,
@@ -35,7 +40,73 @@ impl From<&ServerProfile> for SshTarget {
     }
 }
 
-/// Outcome of checking a server's host key against known_hosts.
+/// Credentials for one connection attempt. Secrets come from the keychain
+/// and are only held for the duration of the handshake.
+#[derive(Clone)]
+pub enum SshAuth {
+    /// ssh-agent: `SSH_AUTH_SOCK` on macOS/Linux, OpenSSH agent pipe or
+    /// Pageant on Windows. With a fingerprint, only that key is offered.
+    Agent {
+        fingerprint: Option<String>,
+    },
+    KeyFile {
+        path: PathBuf,
+        passphrase: Option<String>,
+    },
+    Password(String),
+}
+
+impl std::fmt::Debug for SshAuth {
+    // Never print secrets.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Agent { fingerprint } => f
+                .debug_struct("Agent")
+                .field("fingerprint", fingerprint)
+                .finish(),
+            Self::KeyFile { path, .. } => f.debug_struct("KeyFile").field("path", path).finish(),
+            Self::Password(_) => f.write_str("Password(***)"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SshConfig {
+    pub target: SshTarget,
+    pub auth: SshAuth,
+    /// SHA256 fingerprint we trust for this host (`SHA256:…`), if known.
+    /// `None` = first connection: accept and report it (trust on first use).
+    pub expected_host_key: Option<String>,
+    /// With no `expected_host_key`, refuse the host key instead of trusting
+    /// it, so the user can confirm it before any credential is sent.
+    pub reject_unknown_host_key: bool,
+    pub connect_timeout: Duration,
+    pub keepalive_interval: Duration,
+}
+
+impl SshConfig {
+    pub fn new(target: SshTarget, auth: SshAuth) -> Self {
+        Self {
+            target,
+            auth,
+            expected_host_key: None,
+            reject_unknown_host_key: false,
+            connect_timeout: Duration::from_secs(10),
+            keepalive_interval: Duration::from_secs(15),
+        }
+    }
+}
+
+/// The server's host key, as seen during the handshake.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostKeyInfo {
+    pub algorithm: String,
+    /// `SHA256:…`, as printed by `ssh-keygen -lf`.
+    pub fingerprint: String,
+}
+
+/// Outcome of checking a server's host key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -45,10 +116,9 @@ impl From<&ServerProfile> for SshTarget {
 pub enum HostKeyCheck {
     /// Key matches the stored one.
     Trusted,
-    /// First connection: the user must confirm this fingerprint.
+    /// First connection: the caller should store this fingerprint
+    /// (and, in the UI, ask the user to confirm it).
     Unknown { fingerprint: String },
-    /// Key differs from the stored one: possible MITM, refuse by default.
-    Changed { expected: String, got: String },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -59,10 +129,28 @@ pub enum SshError {
         port: u16,
         reason: String,
     },
-    #[error("authentication failed for {user}")]
-    AuthFailed { user: String },
-    #[error("host key for {host} has changed")]
-    HostKeyChanged { host: String },
+    #[error("timed out connecting to {host}:{port}")]
+    Timeout { host: String, port: u16 },
+    #[error("authentication failed for {user}: {reason}")]
+    AuthFailed { user: String, reason: String },
+    #[error("host key for {host} has changed (expected {expected}, got {got})")]
+    HostKeyChanged {
+        host: String,
+        expected: String,
+        got: String,
+    },
+    #[error("unknown host key for {host} ({fingerprint}): confirm it first")]
+    HostKeyUnknown { host: String, fingerprint: String },
+    #[error("cannot open channel: {0}")]
+    Channel(String),
+    #[error("SSH protocol error: {0}")]
+    Protocol(String),
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
+}
+
+impl From<russh::Error> for SshError {
+    fn from(e: russh::Error) -> Self {
+        Self::Protocol(e.to_string())
+    }
 }

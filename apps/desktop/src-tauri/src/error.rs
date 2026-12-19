@@ -7,14 +7,44 @@ use serde::Serialize;
 pub struct CommandError {
     pub code: &'static str,
     pub message: String,
+    /// Form field the error is about (`code: "invalid"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<&'static str>,
+    /// Fingerprint the server presented (`hostKeyUnknown`, `hostKeyChanged`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<String>,
 }
 
 impl CommandError {
-    pub fn not_connected(server: &nem_core::ServerId) -> Self {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
-            code: "notConnected",
-            message: format!("server {server} is not connected"),
+            code,
+            message: message.into(),
+            field: None,
+            host_key: None,
         }
+    }
+
+    pub fn invalid(field: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            field: Some(field),
+            ..Self::new("invalid", message)
+        }
+    }
+
+    pub fn not_connected(server: &nem_core::ServerId) -> Self {
+        Self::new("notConnected", format!("server {server} is not connected"))
+    }
+
+    pub fn busy(server: &nem_core::ServerId) -> Self {
+        Self::new("busy", format!("already connecting to {server}"))
+    }
+
+    pub fn read_only(server: &nem_core::ServerId) -> Self {
+        Self::new(
+            "readOnly",
+            format!("{server} is built in and cannot be changed"),
+        )
     }
 }
 
@@ -24,18 +54,45 @@ impl From<nem_storage::StorageError> for CommandError {
             nem_storage::StorageError::NotFound(_) => "serverNotFound",
             _ => "storage",
         };
-        Self {
-            code,
-            message: e.to_string(),
-        }
+        Self::new(code, e.to_string())
+    }
+}
+
+impl From<nem_secrets::SecretError> for CommandError {
+    fn from(e: nem_secrets::SecretError) -> Self {
+        Self::new("keychain", e.to_string())
     }
 }
 
 impl From<nem_docker::DockerError> for CommandError {
     fn from(e: nem_docker::DockerError) -> Self {
+        Self::new("docker", e.to_string())
+    }
+}
+
+impl From<nem_remote::RemoteError> for CommandError {
+    fn from(e: nem_remote::RemoteError) -> Self {
+        use nem_remote::RemoteError as R;
+        use nem_ssh::SshError as S;
+        let mut host_key = None;
+        let code = match &e {
+            R::Ssh(S::Unreachable { .. } | S::Timeout { .. }) => "sshUnreachable",
+            R::Ssh(S::AuthFailed { .. }) => "sshAuth",
+            R::Ssh(S::HostKeyChanged { got, .. }) => {
+                host_key = Some(got.clone());
+                "hostKeyChanged"
+            }
+            R::Ssh(S::HostKeyUnknown { fingerprint, .. }) => {
+                host_key = Some(fingerprint.clone());
+                "hostKeyUnknown"
+            }
+            R::Ssh(S::NotImplemented(_)) | R::NotImplemented(_) => "notImplemented",
+            R::Ssh(_) => "ssh",
+            R::Docker(_) | R::NoTransport { .. } => "dockerUnavailable",
+        };
         Self {
-            code: "docker",
-            message: e.to_string(),
+            host_key,
+            ..Self::new(code, e.to_string())
         }
     }
 }

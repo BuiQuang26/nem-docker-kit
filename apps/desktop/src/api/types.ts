@@ -48,6 +48,8 @@ export interface ServerListItem {
   profile: ServerProfile;
   connection: ConnectionState;
   containerCount: number | null;
+  /** Dev/demo server: cannot be edited or deleted. */
+  builtin: boolean;
 }
 
 export interface ServerOverview {
@@ -55,6 +57,65 @@ export interface ServerOverview {
   address: string;
   connection: ConnectionState;
   info: ServerInfo | null;
+  builtin: boolean;
+}
+
+/** Payload of the Add / Edit server form (src-tauri/src/form.rs). */
+export interface ServerInput {
+  id: ServerId | null;
+  name: string;
+  group: string;
+  host: string;
+  port: number;
+  user: string;
+  auth: AuthMethod;
+  proxyJump: string | null;
+  transport: TransportPreference;
+  dockerSocket: string;
+  production: boolean;
+  allowSudo: boolean;
+  /** Password or passphrase just typed; null keeps the saved one. */
+  secret: string | null;
+  saveSecret: boolean;
+  trustedHostKey: string | null;
+}
+
+export type StepId = "tcp" | "hostKey" | "auth" | "docker" | "dockerVersion" | "compose";
+export type StepStatus = "ok" | "warn" | "failed" | "skipped";
+export type HostKeyStatus = "trusted" | "new" | "changed";
+
+export interface ProbeStep {
+  id: StepId;
+  status: StepStatus;
+  detail: string;
+  ms: number | null;
+}
+
+export interface ProbeReport {
+  steps: ProbeStep[];
+  hostKey: { algorithm: string; fingerprint: string } | null;
+  hostKeyStatus: HostKeyStatus | null;
+  ok: boolean;
+}
+
+export interface AgentKey {
+  algorithm: string;
+  fingerprint: string;
+  comment: string;
+}
+
+export interface SshConfigHost {
+  alias: string;
+  hostName: string | null;
+  user: string | null;
+  port: number | null;
+  identityFile: string | null;
+  proxyJump: string | null;
+}
+
+export interface SecretStatus {
+  password: boolean;
+  passphrase: boolean;
 }
 
 export type ContainerState =
@@ -107,6 +168,10 @@ export interface ContainerGroup {
 }
 
 export interface CommandError {
-  code: "notConnected" | "serverNotFound" | "storage" | "docker" | string;
+  code: "notConnected" | "serverNotFound" | "storage" | "docker" | "invalid" | string;
   message: string;
+  /** Form field the error is about (code "invalid"). */
+  field?: string;
+  /** Fingerprint presented by the server (hostKeyUnknown / hostKeyChanged). */
+  hostKey?: string;
 }

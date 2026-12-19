@@ -1,0 +1,19 @@
+[package]
+name = "nem-remote"
+description = "Connects a server profile: SSH session + Docker API over it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nem-core.workspace = true
+nem-docker.workspace = true
+nem-ssh.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "net"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tracing-subscriber.workspace = true

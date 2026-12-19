@@ -23,6 +23,11 @@ tracing-subscriber.workspace = true
 nem-core.workspace = true
 nem-docker.workspace = true
 nem-storage.workspace = true
+nem-secrets.workspace = true
+nem-ssh.workspace = true
+nem-remote.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+unicode-normalization = "0.1"
 
 [dev-dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

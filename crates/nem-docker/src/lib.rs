@@ -8,8 +8,11 @@
 //! [`parse`] turns raw Engine API JSON into `nem-core` models, so every
 //! transport shares the same parsing.
 
+pub mod http;
 pub mod mock;
 pub mod parse;
+
+pub use http::{Connector, HttpDocker};
 
 use std::future::Future;
 

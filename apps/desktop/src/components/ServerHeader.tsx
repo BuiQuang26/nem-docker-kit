@@ -3,12 +3,20 @@ import { useTranslation } from "react-i18next";
 import type { ServerOverview } from "../api/types";
 import { ConnectionPill } from "./Status";
 
-export function ServerHeader({ overview }: { overview: ServerOverview }) {
+interface Props {
+  overview: ServerOverview;
+  onDisconnect: () => void;
+  disconnecting: boolean;
+  onEdit: () => void;
+}
+
+export function ServerHeader({ overview, onDisconnect, disconnecting, onEdit }: Props) {
   const { t } = useTranslation();
   const { profile, connection, info } = overview;
 
   const parts = [overview.address];
   if (info) parts.push(`Docker ${info.dockerVersion}`, info.os);
+  if (info?.composeVersion) parts.push(`Compose ${info.composeVersion}`);
   if (connection.state === "connected") parts.push(t(`transport.${connection.transport}`));
 
   return (
@@ -21,19 +29,26 @@ export function ServerHeader({ overview }: { overview: ServerOverview }) {
         </div>
         <div className="sub mono">{parts.join(" · ")}</div>
       </div>
-      {connection.state === "connected" && (
       <div className="actions">
-        <button className="btn" type="button">
-          {t("server.terminal")}
-        </button>
-        <button className="btn" type="button">
-          {t("server.prune")}
-        </button>
-        <button className="btn btn-primary" type="button">
-          {t("server.run")}
-        </button>
+        {!overview.builtin && (
+          <button className="btn" type="button" onClick={onEdit}>
+            {t("server.edit")}
+          </button>
+        )}
+        {connection.state === "connected" && (
+          <>
+          <button className="btn" type="button" onClick={onDisconnect} disabled={disconnecting}>
+            {t("server.disconnect")}
+          </button>
+          <button className="btn" type="button">
+            {t("server.terminal")}
+          </button>
+          <button className="btn btn-primary" type="button">
+            {t("server.run")}
+          </button>
+          </>
+        )}
       </div>
-      )}
     </header>
   );
 }

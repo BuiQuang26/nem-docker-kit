@@ -1,7 +1,9 @@
 mod commands;
 mod error;
+mod form;
 mod state;
 
+use tauri::Manager;
 use tracing_subscriber::EnvFilter;
 
 pub fn run() {
@@ -12,11 +14,27 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
-        .manage(state::AppState::with_sample_data())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            tracing::info!(dir = %data_dir.display(), "data folder");
+            let state = state::AppState::open(&data_dir, state::Options::from_env())
+                .map_err(|e| format!("cannot open storage: {}", e.message))?;
+            app.manage(state);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::list_servers,
             commands::server_overview,
             commands::list_container_groups,
+            commands::connect_server,
+            commands::disconnect_server,
+            commands::test_connection,
+            commands::save_server,
+            commands::delete_server,
+            commands::trust_host_key,
+            commands::server_secret_status,
+            commands::list_agent_keys,
+            commands::import_ssh_config,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NEM Docker Kit");

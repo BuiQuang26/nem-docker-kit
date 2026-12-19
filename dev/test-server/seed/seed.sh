@@ -1,0 +1,18 @@
+#!/bin/sh
+# Creates sample containers inside the test host (idempotent).
+set -e
+
+i=0
+until docker info >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -gt 60 ] && { echo "dockerd did not start" >&2; exit 1; }
+  sleep 1
+done
+
+docker compose -f /seed/compose.yml up -d
+
+# A standalone container that failed, like a broken nightly job.
+docker rm -f backup-nightly >/dev/null 2>&1 || true
+docker run --name backup-nightly alpine:3 sh -c 'echo "backup failed" >&2; exit 1' || true
+
+docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'

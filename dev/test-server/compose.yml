@@ -1,0 +1,17 @@
+name: nem-test-server
+services:
+  test-server:
+    build: .
+    privileged: true # required by docker-in-docker
+    hostname: nem-test-server
+    environment:
+      NETEM_DELAY: ${NETEM_DELAY:-}
+      ALLOW_FORWARDING: ${ALLOW_FORWARDING:-yes}
+    ports:
+      - "127.0.0.1:2222:22"
+    volumes:
+      - ./keys/id_ed25519.pub:/keys/authorized_keys:ro
+      - dind-data:/var/lib/docker
+
+volumes:
+  dind-data: {}
