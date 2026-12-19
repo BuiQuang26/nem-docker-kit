@@ -13,6 +13,7 @@ pub mod http;
 pub mod image;
 pub mod mock;
 pub mod parse;
+pub mod volume;
 
 pub use http::{Connector, HttpDocker};
 
@@ -21,6 +22,7 @@ use std::future::Future;
 use nem_core::{
     ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
     ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, PullResult, ServerInfo,
+    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -118,6 +120,37 @@ pub trait DockerApi: Send + Sync {
         &self,
         all: bool,
     ) -> impl Future<Output = Result<ImagesRemoved, DockerError>> + Send;
+
+    /// `GET /volumes`.
+    fn list_volumes(&self) -> impl Future<Output = Result<Vec<VolumeSummary>, DockerError>> + Send;
+
+    /// Size and container count of every volume (`GET /system/df`). Slow:
+    /// the daemon walks each volume.
+    fn volume_usage(&self) -> impl Future<Output = Result<Vec<VolumeUsage>, DockerError>> + Send;
+
+    /// `GET /volumes/{name}`.
+    fn inspect_volume(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<VolumeDetail, DockerError>> + Send;
+
+    /// `POST /volumes/create`. A name that exists already returns that
+    /// volume, as the daemon does.
+    fn create_volume(
+        &self,
+        spec: &VolumeCreate,
+    ) -> impl Future<Output = Result<VolumeDetail, DockerError>> + Send;
+
+    /// `DELETE /volumes/{name}`. Refused (409) while any container, even a
+    /// stopped one, uses it.
+    fn remove_volume(&self, name: &str) -> impl Future<Output = Result<(), DockerError>> + Send;
+
+    /// `POST /volumes/prune`: unused anonymous volumes, or with `all` every
+    /// unused volume.
+    fn prune_volumes(
+        &self,
+        all: bool,
+    ) -> impl Future<Output = Result<VolumesRemoved, DockerError>> + Send;
 }
 
 /// Most log lines one call returns, whatever the tail asked for.
@@ -140,6 +173,18 @@ pub fn check_image_ref(reference: &str) -> Result<(), DockerError> {
         Err(DockerError::Api {
             status: 400,
             message: format!("invalid image reference {reference:?}"),
+        })
+    }
+}
+
+/// Refuses names that are not a volume name (and could change the API path).
+pub fn check_volume_name(name: &str) -> Result<(), DockerError> {
+    if nem_core::is_valid_volume_name(name) {
+        Ok(())
+    } else {
+        Err(DockerError::Api {
+            status: 400,
+            message: format!("invalid volume name {name:?}"),
         })
     }
 }

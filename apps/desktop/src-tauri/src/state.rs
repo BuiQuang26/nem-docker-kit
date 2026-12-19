@@ -7,6 +7,7 @@ use nem_core::{
     ActiveTransport, AuthMethod, ConnectionState, ContainerAction, ContainerDetail, ContainerStats,
     ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
     LogLine, LogsQuery, PullResult, ServerId, ServerInfo, ServerProfile, TransportPreference,
+    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
 use nem_docker::{DockerApi, DockerError};
@@ -141,6 +142,48 @@ impl Backend {
         match self {
             Self::Mock(m) => m.prune_images(all).await,
             Self::Remote(r) => r.prune_images(all).await,
+        }
+    }
+
+    pub async fn list_volumes(&self) -> Result<Vec<VolumeSummary>, DockerError> {
+        match self {
+            Self::Mock(m) => m.list_volumes().await,
+            Self::Remote(r) => r.list_volumes().await,
+        }
+    }
+
+    pub async fn volume_usage(&self) -> Result<Vec<VolumeUsage>, DockerError> {
+        match self {
+            Self::Mock(m) => m.volume_usage().await,
+            Self::Remote(r) => r.volume_usage().await,
+        }
+    }
+
+    pub async fn inspect_volume(&self, name: &str) -> Result<VolumeDetail, DockerError> {
+        match self {
+            Self::Mock(m) => m.inspect_volume(name).await,
+            Self::Remote(r) => r.inspect_volume(name).await,
+        }
+    }
+
+    pub async fn create_volume(&self, spec: &VolumeCreate) -> Result<VolumeDetail, DockerError> {
+        match self {
+            Self::Mock(m) => m.create_volume(spec).await,
+            Self::Remote(r) => r.create_volume(spec).await,
+        }
+    }
+
+    pub async fn remove_volume(&self, name: &str) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.remove_volume(name).await,
+            Self::Remote(r) => r.remove_volume(name).await,
+        }
+    }
+
+    pub async fn prune_volumes(&self, all: bool) -> Result<VolumesRemoved, DockerError> {
+        match self {
+            Self::Mock(m) => m.prune_volumes(all).await,
+            Self::Remote(r) => r.prune_volumes(all).await,
         }
     }
 

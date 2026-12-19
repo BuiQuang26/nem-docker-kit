@@ -20,9 +20,17 @@ interface Props {
   production: boolean;
   containerId: string;
   onBack: () => void;
+  onOpenVolume?: (name: string) => void;
 }
 
-export function ContainerDetailView({ serverId, serverName, production, containerId, onBack }: Props) {
+export function ContainerDetailView({
+  serverId,
+  serverName,
+  production,
+  containerId,
+  onBack,
+  onOpenVolume,
+}: Props) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
   const [tab, setTab] = useState<DetailTab>("logs");
@@ -179,7 +187,7 @@ export function ContainerDetailView({ serverId, serverName, production, containe
         {tab === "stats" && <StatsTab detail={d} points={stats.points} latest={stats.latest} running={running} error={stats.error} />}
         {tab === "inspect" && <InspectTab detail={d} />}
         {tab === "env" && <EnvTab env={d.env} />}
-        {tab === "mounts" && <MountsTab detail={d} />}
+        {tab === "mounts" && <MountsTab detail={d} onOpenVolume={onOpenVolume} />}
         {SOON.includes(tab) && (
           <div className="empty">
             <h2>{t("comingSoon.title")}</h2>
@@ -441,7 +449,13 @@ export function EnvTab({ env }: { env: string[] }) {
   );
 }
 
-function MountsTab({ detail: d }: { detail: ContainerDetail }) {
+function MountsTab({
+  detail: d,
+  onOpenVolume,
+}: {
+  detail: ContainerDetail;
+  onOpenVolume?: (name: string) => void;
+}) {
   const { t } = useTranslation();
   const labels = Object.entries(d.labels);
   return (
@@ -465,7 +479,15 @@ function MountsTab({ detail: d }: { detail: ContainerDetail }) {
                 {d.mounts.map((m) => (
                   <tr key={m.destination}>
                     <td>{m.kind}</td>
-                    <td className="mono wrap-any">{m.name ?? m.source}</td>
+                    <td className="mono wrap-any">
+                      {m.kind === "volume" && m.name && onOpenVolume ? (
+                        <button type="button" className="row-link" onClick={() => onOpenVolume(m.name!)}>
+                          {m.name}
+                        </button>
+                      ) : (
+                        (m.name ?? m.source)
+                      )}
+                    </td>
                     <th scope="row" className="mono">{m.destination}</th>
                     <td>{m.readOnly ? t("detail.readOnly") : t("detail.readWrite")}</td>
                   </tr>

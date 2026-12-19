@@ -19,6 +19,8 @@ import { ResourceTabs, type Tab } from "./components/ResourceTabs";
 import { ServerDialog } from "./components/ServerDialog";
 import { ServerHeader } from "./components/ServerHeader";
 import { Sidebar } from "./components/Sidebar";
+import { VolumeDetailView } from "./components/VolumeDetail";
+import { VolumesView } from "./components/VolumesView";
 
 type DialogState = { mode: "add" } | { mode: "edit"; profile: ServerProfile } | null;
 
@@ -31,14 +33,21 @@ export function App() {
   const [openContainer, setOpenContainer] = useState<string | null>(null);
   /** Image opened from the Images list. */
   const [openImage, setOpenImage] = useState<string | null>(null);
+  /** Volume opened from the Volumes list (by name). */
+  const [openVolume, setOpenVolume] = useState<string | null>(null);
   const setTab = (next: Tab) => {
     setTabState(next);
     setOpenContainer(null);
     setOpenImage(null);
+    setOpenVolume(null);
   };
   const showContainer = (id: string) => {
     setTab("containers");
     setOpenContainer(id);
+  };
+  const showVolume = (name: string) => {
+    setTab("volumes");
+    setOpenVolume(name);
   };
   const [dialog, setDialog] = useState<DialogState>(null);
 
@@ -71,6 +80,14 @@ export function App() {
     refetchInterval: 15_000,
   });
 
+  // Same query as the Volumes screen; here for the tab's count.
+  const volumes = useQuery({
+    queryKey: ["volumes", serverId],
+    queryFn: () => api.listVolumes(serverId!),
+    enabled: serverId != null && connected,
+    refetchInterval: 60_000,
+  });
+
   const refreshAll = () => queryClient.invalidateQueries();
   const connect = useMutation({
     mutationFn: (id: ServerId) => api.connectServer(id),
@@ -92,6 +109,7 @@ export function App() {
     setSelected(id);
     setOpenContainer(null);
     setOpenImage(null);
+    setOpenVolume(null);
     connect.reset();
     trustAndConnect.reset();
   };
@@ -116,7 +134,7 @@ export function App() {
   const info = overview.data?.info;
   const stacks = groups.data?.filter((g) => g.project != null).length;
   const counts = info
-    ? { containers: info.containersTotal, images: info.images, compose: stacks }
+    ? { containers: info.containersTotal, images: info.images, volumes: volumes.data?.length, compose: stacks }
     : {};
   const groupNames = [...new Set((servers.data ?? []).map((s) => s.profile.group))];
 
@@ -195,6 +213,27 @@ export function App() {
                 onOpen={setOpenImage}
               />
             )
+          ) : tab === "volumes" && overview.data ? (
+            openVolume ? (
+              <VolumeDetailView
+                key={openVolume}
+                serverId={overview.data.profile.id}
+                serverName={overview.data.profile.name}
+                production={overview.data.profile.production}
+                name={openVolume}
+                containers={groups.data?.flatMap((g) => g.containers)}
+                onBack={() => setOpenVolume(null)}
+                onOpenContainer={showContainer}
+              />
+            ) : (
+              <VolumesView
+                key={overview.data.profile.id}
+                serverId={overview.data.profile.id}
+                production={overview.data.profile.production}
+                containers={groups.data?.flatMap((g) => g.containers)}
+                onOpen={setOpenVolume}
+              />
+            )
           ) : tab !== "containers" ? (
             <div className="empty">
               <h2>{t("comingSoon.title")}</h2>
@@ -210,6 +249,7 @@ export function App() {
               production={overview.data.profile.production}
               containerId={openContainer}
               onBack={() => setOpenContainer(null)}
+              onOpenVolume={showVolume}
             />
           ) : groups.data && overview.data ? (
             <ContainersView

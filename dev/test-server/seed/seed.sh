@@ -15,4 +15,7 @@ docker compose -f /seed/compose.yml up -d
 docker rm -f backup-nightly >/dev/null 2>&1 || true
 docker run --name backup-nightly alpine:3 sh -c 'echo "backup failed" >&2; exit 1' || true
 
+# A named volume no container uses any more.
+docker volume create old-data >/dev/null
+
 docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'

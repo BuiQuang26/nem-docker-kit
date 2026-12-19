@@ -72,6 +72,7 @@ mod tests {
                 working_dir: Some(format!("/srv/{p}")),
             }),
             stats: None,
+            volumes: vec![],
         }
     }
 

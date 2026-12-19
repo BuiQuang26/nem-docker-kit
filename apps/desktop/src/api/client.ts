@@ -24,6 +24,11 @@ import type {
   ServerOverview,
   ServerProfile,
   SshConfigHost,
+  VolumeCreate,
+  VolumeDetail,
+  VolumeSummary,
+  VolumeUsage,
+  VolumesRemoved,
 } from "./types";
 
 // Outside the Tauri window (plain `npm run dev` in a browser) there is no
@@ -61,6 +66,16 @@ export const api = {
     call<ImagesRemoved>("remove_image", { serverId, image, force }),
   pruneImages: (serverId: ServerId, all: boolean) =>
     call<ImagesRemoved>("prune_images", { serverId, all }),
+  listVolumes: (serverId: ServerId) => call<VolumeSummary[]>("list_volumes", { serverId }),
+  volumeUsage: (serverId: ServerId) => call<VolumeUsage[]>("volume_usage", { serverId }),
+  inspectVolume: (serverId: ServerId, name: string) =>
+    call<VolumeDetail>("inspect_volume", { serverId, name }),
+  createVolume: (serverId: ServerId, spec: VolumeCreate) =>
+    call<VolumeDetail>("create_volume", { serverId, spec }),
+  removeVolume: (serverId: ServerId, name: string) =>
+    call<void>("remove_volume", { serverId, name }),
+  pruneVolumes: (serverId: ServerId, all: boolean) =>
+    call<VolumesRemoved>("prune_volumes", { serverId, all }),
   connectServer: (serverId: ServerId) => call<ServerOverview>("connect_server", { serverId }),
   disconnectServer: (serverId: ServerId) => call<void>("disconnect_server", { serverId }),
   testConnection: (input: ServerInput) => call<ProbeReport>("test_connection", { input }),

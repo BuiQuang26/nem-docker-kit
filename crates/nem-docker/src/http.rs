@@ -15,13 +15,15 @@ use hyper_util::rt::TokioIo;
 use nem_core::{
     ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
     ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, PullResult, ServerInfo,
+    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
 use crate::{
     DockerApi, DockerError, LISTED_EVENTS, MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS,
-    STOP_TIMEOUT_SECS, check_container_ref, check_image_ref, container, image, parse,
+    STOP_TIMEOUT_SECS, check_container_ref, check_image_ref, check_volume_name, container, image,
+    parse, volume,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -87,12 +89,38 @@ impl<C: Connector> HttpDocker<C> {
     }
 
     async fn request(&self, method: Method, path: &str) -> Result<Bytes, DockerError> {
-        tokio::time::timeout(self.timeout, self.request_inner(method, path))
+        self.request_with(method, path, Bytes::new()).await
+    }
+
+    /// A request with a JSON body.
+    async fn request_with(
+        &self,
+        method: Method,
+        path: &str,
+        body: Bytes,
+    ) -> Result<Bytes, DockerError> {
+        tokio::time::timeout(self.timeout, self.request_inner(method, path, body))
             .await
             .map_err(|_| DockerError::Transport(format!("{path}: timed out")))?
     }
 
-    async fn request_inner(&self, method: Method, path: &str) -> Result<Bytes, DockerError> {
+    /// Whether the negotiated API version is at least `1.<minor>`.
+    async fn api_at_least(&self, minor: u32) -> bool {
+        self.api_version
+            .lock()
+            .await
+            .as_deref()
+            .and_then(|v| v.strip_prefix("1."))
+            .and_then(|m| m.parse::<u32>().ok())
+            .is_some_and(|m| m >= minor)
+    }
+
+    async fn request_inner(
+        &self,
+        method: Method,
+        path: &str,
+        body: Bytes,
+    ) -> Result<Bytes, DockerError> {
         let mut conn = self.conn.lock().await;
 
         // At most one retry: a kept-alive connection may have been closed by
@@ -110,7 +138,10 @@ impl<C: Connector> HttpDocker<C> {
                 continue;
             }
 
-            let resp = match sender.send_request(build_request(&method, path)?).await {
+            let resp = match sender
+                .send_request(build_request(&method, path, body.clone())?)
+                .await
+            {
                 Ok(resp) => resp,
                 Err(e) if attempt == 0 && (e.is_canceled() || (idempotent && e.is_closed())) => {
                     *conn = None;
@@ -142,7 +173,7 @@ impl<C: Connector> HttpDocker<C> {
                 .await
                 .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?;
             let resp = sender
-                .send_request(build_request(&method, path)?)
+                .send_request(build_request(&method, path, Bytes::new())?)
                 .await
                 .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?;
             read_response(path, resp).await
@@ -166,13 +197,20 @@ impl<C: Connector> HttpDocker<C> {
     }
 }
 
-fn build_request(method: &Method, path: &str) -> Result<Request<Full<Bytes>>, DockerError> {
-    Request::builder()
+fn build_request(
+    method: &Method,
+    path: &str,
+    body: Bytes,
+) -> Result<Request<Full<Bytes>>, DockerError> {
+    let mut req = Request::builder()
         .method(method.clone())
         .uri(path)
         .header(hyper::header::HOST, "docker")
-        .header(hyper::header::USER_AGENT, "nem-docker-kit/0.1")
-        .body(Full::new(Bytes::new()))
+        .header(hyper::header::USER_AGENT, "nem-docker-kit/0.1");
+    if !body.is_empty() {
+        req = req.header(hyper::header::CONTENT_TYPE, "application/json");
+    }
+    req.body(Full::new(body))
         .map_err(|e| DockerError::Transport(e.to_string()))
 }
 
@@ -401,6 +439,75 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             .request_alone(Method::POST, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
             .await?;
         image::pruned_from_json(&body)
+    }
+
+    async fn list_volumes(&self) -> Result<Vec<VolumeSummary>, DockerError> {
+        volume::list_from_json(&self.versioned_get("/volumes").await?)
+    }
+
+    async fn volume_usage(&self) -> Result<Vec<VolumeUsage>, DockerError> {
+        // `type` (API 1.42+) skips images, containers and build cache;
+        // older daemons ignore it and answer everything.
+        let path = self.versioned("/system/df?type=volume").await?;
+        let body = self
+            .request_alone(Method::GET, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
+            .await?;
+        volume::usage_from_df(&body)
+    }
+
+    async fn inspect_volume(&self, name: &str) -> Result<VolumeDetail, DockerError> {
+        check_volume_name(name)?;
+        volume::detail_from_json(&self.versioned_get(&format!("/volumes/{name}")).await?)
+    }
+
+    async fn create_volume(&self, spec: &VolumeCreate) -> Result<VolumeDetail, DockerError> {
+        if let Some(name) = &spec.name {
+            check_volume_name(name)?;
+        }
+        let mut body = serde_json::json!({
+            "Labels": spec.labels,
+            "DriverOpts": spec.driver_opts,
+        });
+        if let Some(name) = &spec.name {
+            body["Name"] = name.as_str().into();
+        }
+        if let Some(driver) = &spec.driver {
+            body["Driver"] = driver.as_str().into();
+        }
+        let path = self.versioned("/volumes/create").await?;
+        let answer = self
+            .request_with(Method::POST, &path, Bytes::from(body.to_string()))
+            .await?;
+        volume::detail_from_json(&answer)
+    }
+
+    async fn remove_volume(&self, name: &str) -> Result<(), DockerError> {
+        check_volume_name(name)?;
+        let path = self.versioned(&format!("/volumes/{name}")).await?;
+        self.request(Method::DELETE, &path).await.map(drop)
+    }
+
+    async fn prune_volumes(&self, all: bool) -> Result<VolumesRemoved, DockerError> {
+        let mut path = self.versioned("/volumes/prune").await?;
+        // Before API 1.42 prune took every unused volume, named ones too,
+        // and knew no `all` filter: "anonymous only" cannot be asked for,
+        // so refuse it rather than delete named volumes.
+        if self.api_at_least(42).await {
+            if all {
+                let filters = serde_json::json!({ "all": ["true"] }).to_string();
+                path.push_str(&format!("?filters={}", percent_encode(&filters)));
+            }
+        } else if !all {
+            return Err(DockerError::Api {
+                status: 400,
+                message: "this Docker version (API < 1.42) can only prune every unused volume"
+                    .into(),
+            });
+        }
+        let body = self
+            .request_alone(Method::POST, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
+            .await?;
+        volume::pruned_from_json(&body)
     }
 }
 

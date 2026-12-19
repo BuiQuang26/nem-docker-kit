@@ -4,8 +4,15 @@ services:
   web:
     image: nginx:alpine
     ports: ["8080:80"]
+    volumes:
+      - /var/cache/nginx # anonymous volume
   cache:
     image: redis:alpine
+    volumes:
+      - redis-data:/data
   worker:
     image: alpine:3
     command: ["sh", "-c", "while true; do echo \"$$(date) tick\"; sleep 2; done"]
+
+volumes:
+  redis-data: {}

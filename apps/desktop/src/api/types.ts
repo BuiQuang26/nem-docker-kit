@@ -165,6 +165,15 @@ export interface ContainerSummary {
   ports: PortMapping[];
   compose: ComposeRef | null;
   stats: StatsSnapshot | null;
+  /** Named and anonymous volumes it mounts. */
+  volumes: VolumeMount[];
+}
+
+export interface VolumeMount {
+  name: string;
+  /** Path inside the container. */
+  destination: string;
+  readOnly: boolean;
 }
 
 export interface ContainerGroup {
@@ -354,5 +363,42 @@ export interface ImagesRemoved {
   untagged: string[];
   deleted: string[];
   /** Bytes freed; only prune reports it. */
+  spaceReclaimed: number;
+}
+
+// ----- volumes (crates/nem-core/src/volume.rs) -----
+
+export interface VolumeSummary {
+  name: string;
+  driver: string;
+  mountpoint: string;
+  /** Unix seconds; 0 when unknown. */
+  created: number;
+  scope: string;
+  labels: Record<string, string>;
+  composeProject: string | null;
+  anonymous: boolean;
+}
+
+export interface VolumeUsage {
+  name: string;
+  size: number | null;
+  refCount: number | null;
+}
+
+export interface VolumeDetail extends VolumeSummary {
+  options: Record<string, string>;
+  raw: string;
+}
+
+export interface VolumeCreate {
+  name: string | null;
+  driver: string | null;
+  labels: Record<string, string>;
+  driverOpts: Record<string, string>;
+}
+
+export interface VolumesRemoved {
+  deleted: string[];
   spaceReclaimed: number;
 }

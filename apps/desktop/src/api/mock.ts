@@ -27,6 +27,11 @@ import type {
   ServerListItem,
   ServerProfile,
   SshConfigHost,
+  VolumeCreate,
+  VolumeDetail,
+  VolumeSummary,
+  VolumeUsage,
+  VolumesRemoved,
 } from "./types";
 
 const MB = 1024 * 1024;
@@ -102,24 +107,57 @@ function c(
     stats: stats
       ? { cpuPercent: stats[0], memUsedBytes: stats[1] * MB, memLimitBytes: stats[2] * MB }
       : null,
+    volumes: [],
   };
 }
+
+/** Sets the volumes a sample container mounts: [name, path, readOnly]. */
+function mount(ct: ContainerSummary, ...list: [string, string, boolean?][]): ContainerSummary {
+  ct.volumes = list.map(([name, destination, readOnly]) => ({ name, destination, readOnly: !!readOnly }));
+  return ct;
+}
+
+const anonName = (n: string) => fakeHex(`anon-${n}`);
 
 const shop = (s: string): [string, string, string] => ["shop-api", s, "/srv/shop-api"];
 const mon = (s: string): [string, string, string] => ["monitoring", s, "/opt/monitoring"];
 
 const apiHost: ContainerSummary[] = [
-  c("shop-api-api-1", "ghcr.io/nem/shop-api:1.8.2", "running", "Up 3 days", 3 * DAY, [[80, 8080]], shop("api"), [12.4, 318, 1024]),
-  c("shop-api-worker-1", "ghcr.io/nem/shop-api:1.8.2", "running", "Up 3 days", 3 * DAY, [], shop("worker"), [41.0, 512, 1024]),
-  c("shop-api-redis-1", "redis:7.4-alpine", "running", "Up 12 days", 12 * DAY, [[6379, null]], shop("redis"), [0.8, 24, 16384]),
-  c("shop-api-nginx-1", "nginx:1.27", "restarting", "Restarting (1) 8 seconds ago", 3 * DAY, [[80, 80], [443, 443]], shop("nginx"), null),
-  c("monitoring-prometheus-1", "prom/prometheus:v2.54", "running", "Up 3 weeks", 21 * DAY, [[9090, 9090]], mon("prometheus"), [3.1, 410, 16384]),
-  c("monitoring-grafana-1", "grafana/grafana:11.2", "running", "Up 3 weeks", 21 * DAY, [[3000, 3000]], mon("grafana"), [1.2, 96, 16384]),
-  c("backup-nightly", "restic/restic:0.17", "exited", "Exited (1) 6 hours ago", 30 * DAY, [], null, null),
+  mount(
+    c("shop-api-api-1", "ghcr.io/nem/shop-api:1.8.2", "running", "Up 3 days", 3 * DAY, [[80, 8080]], shop("api"), [12.4, 318, 1024]),
+    ["shop-api_uploads", "/app/uploads"],
+  ),
+  mount(
+    c("shop-api-worker-1", "ghcr.io/nem/shop-api:1.8.2", "running", "Up 3 days", 3 * DAY, [], shop("worker"), [41.0, 512, 1024]),
+    ["shop-api_uploads", "/app/uploads", true],
+  ),
+  mount(
+    c("shop-api-redis-1", "redis:7.4-alpine", "running", "Up 12 days", 12 * DAY, [[6379, null]], shop("redis"), [0.8, 24, 16384]),
+    ["shop-api_redis-data", "/data"],
+  ),
+  mount(
+    c("shop-api-nginx-1", "nginx:1.27", "restarting", "Restarting (1) 8 seconds ago", 3 * DAY, [[80, 80], [443, 443]], shop("nginx"), null),
+    [anonName("nginx"), "/var/cache/nginx"],
+  ),
+  mount(
+    c("monitoring-prometheus-1", "prom/prometheus:v2.54", "running", "Up 3 weeks", 21 * DAY, [[9090, 9090]], mon("prometheus"), [3.1, 410, 16384]),
+    ["monitoring_prometheus-data", "/prometheus"],
+  ),
+  mount(
+    c("monitoring-grafana-1", "grafana/grafana:11.2", "running", "Up 3 weeks", 21 * DAY, [[3000, 3000]], mon("grafana"), [1.2, 96, 16384]),
+    ["monitoring_grafana-data", "/var/lib/grafana"],
+  ),
+  mount(
+    c("backup-nightly", "restic/restic:0.17", "exited", "Exited (1) 6 hours ago", 30 * DAY, [], null, null),
+    ["restic-cache", "/root/.cache/restic"],
+  ),
 ];
 
 const smallHost = (prefix: string) => [
-  c(`${prefix}-app-1`, "nginx:1.27", "running", "Up 2 days", 2 * DAY, [[80, 80]], null, [0.4, 18, 4096]),
+  mount(
+    c(`${prefix}-app-1`, "nginx:1.27", "running", "Up 2 days", 2 * DAY, [[80, 80]], null, [0.4, 18, 4096]),
+    [`${prefix}_html`, "/usr/share/nginx/html", true],
+  ),
 ];
 
 const hosts: Record<string, { info: ServerInfo; containers: ContainerSummary[] }> = {
@@ -391,16 +429,166 @@ function imageDetailOf(i: ImageSummary): ImageDetail {
   };
 }
 
+function volumeDisk(id: string) {
+  const vols = volumeStoreOf(id);
+  const unused = vols.filter((v) => volumeUsers(id, v.volume.name).length === 0);
+  return {
+    count: vols.length,
+    size: vols.reduce((n, v) => n + v.size, 0),
+    reclaimable: unused.reduce((n, v) => n + v.size, 0),
+  };
+}
+
 function diskOf(id: string): DiskUsage {
-  if (id === "prod-api-01") return apiDisk;
+  if (id === "prod-api-01") return { ...apiDisk, volumes: volumeDisk(id) };
   const imgs = imagesOf(id);
   const size = imgs.reduce((n, i) => n + i.size, 0);
   return {
     images: { count: imgs.length, size, reclaimable: 0 },
     containers: { count: hosts[id].containers.length, size: 2 * MB, reclaimable: 0 },
-    volumes: { count: 0, size: 0, reclaimable: 0 },
+    volumes: volumeDisk(id),
     buildCache: { count: 0, size: 0, reclaimable: 0 },
   };
+}
+
+// ----- volumes -----
+
+interface MockVolume {
+  volume: VolumeSummary;
+  options: Record<string, string>;
+  size: number;
+}
+
+const ANON_LABEL = "com.docker.volume.anonymous";
+const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{1,254}$/;
+
+function mockVolume(name: string, labels: Record<string, string>, size: number, ageDays: number): MockVolume {
+  return {
+    volume: {
+      name,
+      driver: "local",
+      mountpoint: `/var/lib/docker/volumes/${name}/_data`,
+      created: now() - ageDays * DAY,
+      scope: "local",
+      labels,
+      composeProject: labels["com.docker.compose.project"] ?? null,
+      anonymous: ANON_LABEL in labels || /^[0-9a-f]{64}$/.test(name),
+    },
+    options: {},
+    size,
+  };
+}
+
+const named = (name: string, project: string | null, sizeMb: number, ageDays: number) =>
+  mockVolume(
+    name,
+    project
+      ? { "com.docker.compose.project": project, "com.docker.compose.volume": name.replace(`${project}_`, "") }
+      : {},
+    sizeMb * MB,
+    ageDays,
+  );
+const anonymous = (n: string, sizeMb: number, ageDays: number) =>
+  mockVolume(anonName(n), { [ANON_LABEL]: "" }, sizeMb * MB, ageDays);
+
+const volumeStore: Record<string, MockVolume[]> = {};
+
+function volumeStoreOf(id: string): MockVolume[] {
+  volumeStore[id] ??=
+    id === "prod-api-01"
+      ? [
+          named("shop-api_uploads", "shop-api", 3270, 40),
+          named("shop-api_redis-data", "shop-api", 182, 40),
+          named("monitoring_prometheus-data", "monitoring", 8610, 90),
+          named("monitoring_grafana-data", "monitoring", 96, 90),
+          named("restic-cache", null, 1140, 60),
+          named("pgdata-old", null, 2150, 120),
+          anonymous("nginx", 12, 3),
+          anonymous("build-1", 640, 25),
+          anonymous("build-2", 4, 25),
+        ]
+      : hosts[id].containers.flatMap((ct) => ct.volumes.map((m) => named(m.name, null, 24, 30)));
+  return volumeStore[id];
+}
+
+function volumeUsers(id: string, name: string): ContainerSummary[] {
+  return hosts[id].containers.filter((ct) => ct.volumes.some((m) => m.name === name));
+}
+
+function findVolume(id: string, name: string): MockVolume {
+  if (!VOLUME_NAME.test(name)) throw fail("docker", `invalid volume name "${name}"`);
+  const found = volumeStoreOf(id).find((v) => v.volume.name === name);
+  if (!found) throw fail("dockerNotFound", `get ${name}: no such volume`);
+  return found;
+}
+
+function volumeDetailOf(v: MockVolume): VolumeDetail {
+  return {
+    ...v.volume,
+    labels: { ...v.volume.labels },
+    options: { ...v.options },
+    raw: JSON.stringify(
+      {
+        Name: v.volume.name,
+        Driver: v.volume.driver,
+        Mountpoint: v.volume.mountpoint,
+        CreatedAt: new Date(v.volume.created * 1000).toISOString(),
+        Labels: v.volume.labels,
+        Options: v.options,
+        Scope: v.volume.scope,
+        Note: "sample data",
+      },
+      null,
+      2,
+    ),
+  };
+}
+
+function createVolume(id: string, spec: VolumeCreate): VolumeDetail {
+  const name = spec.name?.trim() || null;
+  const driver = spec.driver?.trim() || "local";
+  if (name && !VOLUME_NAME.test(name)) {
+    throw fail("invalid", `invalid volume name "${name}"`, { field: "name" });
+  }
+  if (driver !== "local")
+    throw fail("dockerNotFound", `create ${name ?? ""}: error looking up volume plugin ${driver}: plugin "${driver}" not found`);
+  const store = volumeStoreOf(id);
+  const existing = name && store.find((v) => v.volume.name === name);
+  if (existing) return volumeDetailOf(existing);
+  const v = mockVolume(name ?? fakeHex(`new-${Date.now()}`), { ...spec.labels }, 0, 0);
+  v.options = { ...spec.driverOpts };
+  store.unshift(v);
+  return volumeDetailOf(v);
+}
+
+function removeVolume(id: string, name: string) {
+  findVolume(id, name);
+  const users = volumeUsers(id, name);
+  if (users.length > 0)
+    throw fail("dockerConflict", `remove ${name}: volume is in use - [${users.map((u) => u.id).join(", ")}]`);
+  volumeStore[id] = volumeStoreOf(id).filter((v) => v.volume.name !== name);
+}
+
+function pruneVolumes(id: string, all: boolean): VolumesRemoved {
+  const used = new Set(hosts[id].containers.flatMap((ct) => ct.volumes.map((m) => m.name)));
+  const out: VolumesRemoved = { deleted: [], spaceReclaimed: 0 };
+  volumeStore[id] = volumeStoreOf(id).filter((v) => {
+    const gone = !used.has(v.volume.name) && (all || v.volume.anonymous);
+    if (gone) {
+      out.deleted.push(v.volume.name);
+      out.spaceReclaimed += v.size;
+    }
+    return !gone;
+  });
+  return out;
+}
+
+function volumeUsageOf(id: string): VolumeUsage[] {
+  return volumeStoreOf(id).map((v) => ({
+    name: v.volume.name,
+    size: v.size,
+    refCount: volumeUsers(id, v.volume.name).length,
+  }));
 }
 
 function groupByCompose(containers: ContainerSummary[]): ContainerGroup[] {
@@ -597,6 +785,34 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         return removeImage(p.id, args!.image as string, args!.force as boolean) as T;
       return pruneImages(p.id, args!.all as boolean) as T;
     }
+    case "list_volumes":
+    case "volume_usage":
+    case "inspect_volume":
+    case "create_volume":
+    case "remove_volume":
+    case "prune_volumes": {
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (!hosts[p.id] || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
+      switch (cmd) {
+        case "list_volumes":
+          return volumeStoreOf(p.id)
+            .map((v) => ({ ...v.volume, labels: { ...v.volume.labels } }))
+            .sort((a, b) => a.name.localeCompare(b.name)) as T;
+        case "volume_usage":
+          await new Promise((r) => setTimeout(r, 700)); // the daemon measures every volume
+          return volumeUsageOf(p.id) as T;
+        case "inspect_volume":
+          return volumeDetailOf(findVolume(p.id, args!.name as string)) as T;
+        case "create_volume":
+          return createVolume(p.id, args!.spec as VolumeCreate) as T;
+        case "remove_volume":
+          removeVolume(p.id, args!.name as string);
+          return undefined as T;
+        default:
+          return pruneVolumes(p.id, args!.all as boolean) as T;
+      }
+    }
     case "container_action":
     case "remove_container":
     case "inspect_container":
@@ -618,6 +834,13 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         if (target.state === "running" && !args!.force)
           throw fail("dockerConflict", `cannot remove container ${target.name}: container is running`);
         host.containers.splice(host.containers.indexOf(target), 1);
+        if (args!.volumes) {
+          // Its anonymous volumes go with it; named ones stay.
+          const mine = new Set(target.volumes.map((m) => m.name));
+          volumeStore[p.id] = volumeStoreOf(p.id).filter(
+            (v) => !(v.volume.anonymous && mine.has(v.volume.name) && volumeUsers(p.id, v.volume.name).length === 0),
+          );
+        }
         host.info.containersTotal = host.containers.length;
         host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
         return undefined as T;
@@ -753,13 +976,13 @@ function inspectOf(t: ContainerSummary): ContainerDetail {
     labels,
     ports: t.ports,
     mounts: [
-      {
+      ...t.volumes.map((m) => ({
         kind: "volume",
-        name: `${project ?? t.name}_data`,
-        source: `/var/lib/docker/volumes/${t.name}_data/_data`,
-        destination: "/data",
-        readOnly: false,
-      },
+        name: m.name,
+        source: `/var/lib/docker/volumes/${m.name}/_data`,
+        destination: m.destination,
+        readOnly: m.readOnly,
+      })),
       { kind: "bind", name: null, source: `/srv/${project ?? t.name}/config`, destination: "/app/config", readOnly: true },
     ],
     networks: [

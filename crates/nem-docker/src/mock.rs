@@ -9,10 +9,13 @@ use nem_core::{
     ComposeRef, ContainerAction, ContainerDetail, ContainerState, ContainerStats, ContainerSummary,
     DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageDetail, ImageLayer, ImageSummary,
     ImagesRemoved, LogLine, LogStream, LogsQuery, NetworkAttachment, PortMapping, PullResult,
-    ServerInfo, StatsSnapshot,
+    ServerInfo, StatsSnapshot, VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary, VolumeUsage,
+    VolumesRemoved,
 };
 
-use crate::{DockerApi, DockerError, MAX_LOG_LINES, check_container_ref, check_image_ref};
+use crate::{
+    DockerApi, DockerError, MAX_LOG_LINES, check_container_ref, check_image_ref, check_volume_name,
+};
 
 const MB: u64 = 1024 * 1024;
 const GB: u64 = 1024 * MB;
@@ -25,6 +28,7 @@ pub struct MockDocker {
     /// Shared by clones: a demo server keeps its state across reconnects.
     containers: Arc<Mutex<Vec<ContainerSummary>>>,
     images: Arc<Mutex<Vec<ImageSummary>>>,
+    volumes: Arc<Mutex<Vec<MockVolume>>>,
     disk: DiskUsage,
     events: Vec<DockerEvent>,
     host: HostStats,
@@ -49,6 +53,7 @@ impl MockDocker {
             info,
             containers: Arc::new(Mutex::new(containers)),
             images: Arc::new(Mutex::new(images)),
+            volumes: Arc::new(Mutex::new(Vec::new())),
             disk: DiskUsage::default(),
             events: Vec::new(),
         }
@@ -100,13 +105,14 @@ impl MockDocker {
                     mem_used_bytes: used * MB,
                     mem_limit_bytes: limit * MB,
                 }),
+                volumes: Vec::new(),
             }
         };
 
         let shop = |svc| Some(("shop-api", svc, "/srv/shop-api"));
         let mon = |svc| Some(("monitoring", svc, "/opt/monitoring"));
         use ContainerState::*;
-        let containers = vec![
+        let mut containers = vec![
             c(
                 "shop-api-api-1",
                 "ghcr.io/nem/shop-api:1.8.2",
@@ -179,6 +185,73 @@ impl MockDocker {
             ),
         ];
 
+        // Volumes, as `docker volume ls` would list them on such a host.
+        let anon = |n: &str| fake_id(&format!("anon-{n}"));
+        type Mounts<'a> = &'a [(&'a str, &'a str, bool)];
+        let mounts: &[(&str, Mounts)] = &[
+            (
+                "shop-api-api-1",
+                &[("shop-api_uploads", "/app/uploads", false)],
+            ),
+            (
+                "shop-api-worker-1",
+                &[("shop-api_uploads", "/app/uploads", true)],
+            ),
+            (
+                "shop-api-redis-1",
+                &[("shop-api_redis-data", "/data", false)],
+            ),
+            (
+                "shop-api-nginx-1",
+                &[("anon-nginx", "/var/cache/nginx", false)],
+            ),
+            (
+                "monitoring-prometheus-1",
+                &[("monitoring_prometheus-data", "/prometheus", false)],
+            ),
+            (
+                "monitoring-grafana-1",
+                &[("monitoring_grafana-data", "/var/lib/grafana", false)],
+            ),
+            (
+                "backup-nightly",
+                &[("restic-cache", "/root/.cache/restic", false)],
+            ),
+        ];
+        for (name, list) in mounts {
+            if let Some(c) = containers.iter_mut().find(|c| c.name == *name) {
+                c.volumes = list
+                    .iter()
+                    .map(|&(v, destination, read_only)| VolumeMount {
+                        name: v.strip_prefix("anon-").map_or(v.to_owned(), anon),
+                        destination: destination.to_owned(),
+                        read_only,
+                    })
+                    .collect();
+            }
+        }
+        let volumes = vec![
+            MockVolume::named("shop-api_uploads", Some("shop-api"), 3_270 * MB, 40 * DAY),
+            MockVolume::named("shop-api_redis-data", Some("shop-api"), 182 * MB, 40 * DAY),
+            MockVolume::named(
+                "monitoring_prometheus-data",
+                Some("monitoring"),
+                8_610 * MB,
+                90 * DAY,
+            ),
+            MockVolume::named(
+                "monitoring_grafana-data",
+                Some("monitoring"),
+                96 * MB,
+                90 * DAY,
+            ),
+            MockVolume::named("restic-cache", None, 1_140 * MB, 60 * DAY),
+            MockVolume::named("pgdata-old", None, 2_150 * MB, 120 * DAY),
+            MockVolume::anonymous(&anon("nginx"), 12 * MB, 3 * DAY),
+            MockVolume::anonymous(&anon("build-1"), 640 * MB, 25 * DAY),
+            MockVolume::anonymous(&anon("build-2"), 4 * MB, 25 * DAY),
+        ];
+
         let info = ServerInfo {
             docker_version: "27.3.1".into(),
             api_version: "1.47".into(),
@@ -215,6 +288,7 @@ impl MockDocker {
 
         let mut host = Self::new(info, containers);
         *host.image_list() = images;
+        *host.volume_list() = volumes;
         host.disk = DiskUsage {
             images: DiskPart {
                 count: 18,
@@ -295,6 +369,11 @@ impl MockDocker {
                 mem_used_bytes: 18 * MB,
                 mem_limit_bytes: 4096 * MB,
             }),
+            volumes: vec![VolumeMount {
+                name: format!("{prefix}_html"),
+                destination: "/usr/share/nginx/html".into(),
+                read_only: true,
+            }],
         }];
         let info = ServerInfo {
             docker_version: "26.1.4".into(),
@@ -308,7 +387,67 @@ impl MockDocker {
             mem_total: 4 * GB,
             docker_root_dir: "/var/lib/docker".into(),
         };
-        Self::new(info, containers)
+        let host = Self::new(info, containers);
+        *host.volume_list() = vec![MockVolume::named(
+            &format!("{prefix}_html"),
+            None,
+            24 * MB,
+            30 * DAY,
+        )];
+        host
+    }
+}
+
+/// A sample volume and what `docker system df -v` would say it holds.
+#[derive(Debug, Clone)]
+struct MockVolume {
+    volume: VolumeSummary,
+    options: BTreeMap<String, String>,
+    size: u64,
+}
+
+impl MockVolume {
+    fn new(name: &str, labels: BTreeMap<String, String>, size: u64, age: i64) -> Self {
+        Self {
+            volume: VolumeSummary::new(
+                name.to_owned(),
+                "local".into(),
+                format!("/var/lib/docker/volumes/{name}/_data"),
+                now() - age,
+                "local".into(),
+                labels,
+            ),
+            options: BTreeMap::new(),
+            size,
+        }
+    }
+
+    fn named(name: &str, project: Option<&str>, size: u64, age: i64) -> Self {
+        let mut labels = BTreeMap::new();
+        if let Some(p) = project {
+            labels.insert(ComposeRef::PROJECT_LABEL.to_owned(), p.to_owned());
+            let short = name.strip_prefix(&format!("{p}_")).unwrap_or(name);
+            labels.insert("com.docker.compose.volume".to_owned(), short.to_owned());
+        }
+        Self::new(name, labels, size, age)
+    }
+
+    fn anonymous(name: &str, size: u64, age: i64) -> Self {
+        let mut labels = BTreeMap::new();
+        labels.insert(nem_core::volume::ANONYMOUS_LABEL.to_owned(), String::new());
+        Self::new(name, labels, size, age)
+    }
+
+    fn detail(&self) -> VolumeDetail {
+        let v = &self.volume;
+        VolumeDetail {
+            volume: v.clone(),
+            options: self.options.clone(),
+            raw: format!(
+                "{{\n  \"Name\": \"{}\",\n  \"Driver\": \"{}\",\n  \"Mountpoint\": \"{}\",\n  \"Labels\": {:?},\n  \"Options\": {:?},\n  \"Note\": \"sample data\"\n}}",
+                v.name, v.driver, v.mountpoint, v.labels, self.options
+            ),
+        }
     }
 }
 
@@ -323,6 +462,31 @@ impl MockDocker {
 
     fn image_list(&self) -> std::sync::MutexGuard<'_, Vec<ImageSummary>> {
         self.images.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn volume_list(&self) -> std::sync::MutexGuard<'_, Vec<MockVolume>> {
+        self.volumes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn find_volume(&self, name: &str) -> Result<MockVolume, DockerError> {
+        check_volume_name(name)?;
+        self.volume_list()
+            .iter()
+            .find(|v| v.volume.name == name)
+            .cloned()
+            .ok_or_else(|| DockerError::Api {
+                status: 404,
+                message: format!("get {name}: no such volume"),
+            })
+    }
+
+    /// Containers, running or not, that mount volume `name`.
+    fn volume_users(&self, name: &str) -> Vec<ContainerSummary> {
+        self.list()
+            .iter()
+            .filter(|c| c.volumes.iter().any(|m| m.name == name))
+            .cloned()
+            .collect()
     }
 
     /// The image a tag, an id or an id prefix names, like the Docker CLI.
@@ -403,7 +567,18 @@ impl DockerApi for MockDocker {
     }
 
     async fn disk_usage(&self) -> Result<DiskUsage, DockerError> {
-        Ok(self.disk)
+        let mut disk = self.disk;
+        let vols = self.volume_list().clone();
+        disk.volumes = DiskPart {
+            count: vols.len() as u32,
+            size: vols.iter().map(|v| v.size).sum(),
+            reclaimable: vols
+                .iter()
+                .filter(|v| self.volume_users(&v.volume.name).is_empty())
+                .map(|v| v.size)
+                .sum(),
+        };
+        Ok(disk)
     }
 
     async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
@@ -460,7 +635,7 @@ impl DockerApi for MockDocker {
         &self,
         id: &str,
         force: bool,
-        _volumes: bool,
+        volumes: bool,
     ) -> Result<(), DockerError> {
         let target = self.find(id)?;
         if target.state.is_running() && !force {
@@ -473,6 +648,16 @@ impl DockerApi for MockDocker {
             });
         }
         self.list().retain(|c| c.id != target.id);
+        if volumes {
+            // Its anonymous volumes go with it; named ones stay.
+            let gone: Vec<String> = target.volumes.iter().map(|m| m.name.clone()).collect();
+            let unused: Vec<String> = gone
+                .into_iter()
+                .filter(|n| self.volume_users(n).is_empty())
+                .collect();
+            self.volume_list()
+                .retain(|v| !(v.volume.anonymous && unused.contains(&v.volume.name)));
+        }
         Ok(())
     }
 
@@ -526,13 +711,17 @@ impl DockerApi for MockDocker {
             ],
             labels,
             ports: c.ports.clone(),
-            mounts: vec![nem_core::MountInfo {
-                kind: "volume".into(),
-                name: Some(format!("{}_data", project.as_deref().unwrap_or(&c.name))),
-                source: format!("/var/lib/docker/volumes/{}_data/_data", c.name),
-                destination: "/data".into(),
-                read_only: false,
-            }],
+            mounts: c
+                .volumes
+                .iter()
+                .map(|m| nem_core::MountInfo {
+                    kind: "volume".into(),
+                    name: Some(m.name.clone()),
+                    source: format!("/var/lib/docker/volumes/{}/_data", m.name),
+                    destination: m.destination.clone(),
+                    read_only: m.read_only,
+                })
+                .collect(),
             networks: vec![NetworkAttachment {
                 name: network,
                 ip: running.then(|| "172.20.0.4".to_owned()),
@@ -721,6 +910,93 @@ impl DockerApi for MockDocker {
                 out.space_reclaimed += i.size;
             }
             !unused
+        });
+        Ok(out)
+    }
+
+    async fn list_volumes(&self) -> Result<Vec<VolumeSummary>, DockerError> {
+        Ok(self
+            .volume_list()
+            .iter()
+            .map(|v| v.volume.clone())
+            .collect())
+    }
+
+    async fn volume_usage(&self) -> Result<Vec<VolumeUsage>, DockerError> {
+        // The daemon measures every volume: slow on a real host.
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let vols = self.volume_list().clone();
+        Ok(vols
+            .into_iter()
+            .map(|v| VolumeUsage {
+                ref_count: Some(self.volume_users(&v.volume.name).len() as u32),
+                size: Some(v.size),
+                name: v.volume.name,
+            })
+            .collect())
+    }
+
+    async fn inspect_volume(&self, name: &str) -> Result<VolumeDetail, DockerError> {
+        Ok(self.find_volume(name)?.detail())
+    }
+
+    async fn create_volume(&self, spec: &VolumeCreate) -> Result<VolumeDetail, DockerError> {
+        let driver = spec.driver.as_deref().unwrap_or("local");
+        if driver != "local" {
+            return Err(DockerError::Api {
+                status: 404,
+                message: format!(
+                    "create {}: error looking up volume plugin {driver}: plugin \"{driver}\" not found",
+                    spec.name.as_deref().unwrap_or("")
+                ),
+            });
+        }
+        let name = match &spec.name {
+            Some(n) => {
+                check_volume_name(n)?;
+                n.clone()
+            }
+            None => fake_id(&format!("new-{}-{}", now(), self.volume_list().len())),
+        };
+        // Like the daemon: creating a name that exists returns it.
+        if let Ok(existing) = self.find_volume(&name) {
+            return Ok(existing.detail());
+        }
+        let mut v = MockVolume::new(&name, spec.labels.clone(), 0, 0);
+        v.options = spec.driver_opts.clone();
+        let detail = v.detail();
+        self.volume_list().insert(0, v);
+        Ok(detail)
+    }
+
+    async fn remove_volume(&self, name: &str) -> Result<(), DockerError> {
+        self.find_volume(name)?;
+        let users = self.volume_users(name);
+        if !users.is_empty() {
+            let ids: Vec<&str> = users.iter().map(|c| c.id.as_str()).collect();
+            return Err(DockerError::Api {
+                status: 409,
+                message: format!("remove {name}: volume is in use - [{}]", ids.join(", ")),
+            });
+        }
+        self.volume_list().retain(|v| v.volume.name != name);
+        Ok(())
+    }
+
+    async fn prune_volumes(&self, all: bool) -> Result<VolumesRemoved, DockerError> {
+        let used: std::collections::HashSet<String> = self
+            .list()
+            .iter()
+            .flat_map(|c| c.volumes.iter().map(|m| m.name.clone()))
+            .collect();
+        let mut out = VolumesRemoved::default();
+        self.volume_list().retain(|v| {
+            let gone = !used.contains(&v.volume.name) && (all || v.volume.anonymous);
+            if gone {
+                out.deleted.push(v.volume.name.clone());
+                out.space_reclaimed += v.size;
+            }
+            !gone
         });
         Ok(out)
     }
@@ -1006,6 +1282,60 @@ mod tests {
         assert!(all.untagged.contains(&"postgres:16".to_owned()));
         let left = d.list_images().await.unwrap();
         assert!(left.iter().all(|i| i.containers.unwrap() > 0));
+    }
+
+    #[tokio::test]
+    async fn volume_calls_change_the_sample_state() {
+        let d = MockDocker::sample_api_host();
+        let vols = d.list_volumes().await.unwrap();
+        assert_eq!(vols.len(), 9);
+        assert_eq!(vols.iter().filter(|v| v.anonymous).count(), 3);
+        let usage = d.volume_usage().await.unwrap();
+        let uploads = usage.iter().find(|u| u.name == "shop-api_uploads").unwrap();
+        assert_eq!(uploads.ref_count, Some(2));
+        let df = d.disk_usage().await.unwrap();
+        assert_eq!(df.volumes.count, 9);
+        assert_eq!(df.volumes.reclaimable, (2_150 + 640 + 4) * MB);
+
+        // In use, even by a stopped container: refused.
+        let err = d.remove_volume("restic-cache").await.unwrap_err();
+        assert!(matches!(err, DockerError::Api { status: 409, .. }));
+        assert!(d.remove_volume("../x").await.is_err());
+        assert!(matches!(
+            d.inspect_volume("nope").await.unwrap_err(),
+            DockerError::Api { status: 404, .. }
+        ));
+
+        let spec = VolumeCreate {
+            name: Some("media".into()),
+            ..Default::default()
+        };
+        let made = d.create_volume(&spec).await.unwrap();
+        assert_eq!(made.volume.name, "media");
+        assert_eq!(d.create_volume(&spec).await.unwrap().volume.name, "media");
+        let anon = d.create_volume(&VolumeCreate::default()).await.unwrap();
+        assert!(anon.volume.anonymous);
+        let bad = VolumeCreate {
+            driver: Some("nfs-plugin".into()),
+            ..Default::default()
+        };
+        assert!(d.create_volume(&bad).await.is_err());
+        d.remove_volume("media").await.unwrap();
+
+        // Anonymous first (the one nginx mounts stays), then the rest.
+        let pruned = d.prune_volumes(false).await.unwrap();
+        assert_eq!(pruned.deleted.len(), 3, "two samples + the one made above");
+        let all = d.prune_volumes(true).await.unwrap();
+        assert_eq!(all.deleted, ["pgdata-old"]);
+        assert_eq!(all.space_reclaimed, 2_150 * MB);
+
+        // Removing a container with `volumes` takes its anonymous volume.
+        d.remove_container("shop-api-nginx-1", true, true)
+            .await
+            .unwrap();
+        assert!(d.list_volumes().await.unwrap().iter().all(|v| !v.anonymous));
+        let mounts = d.inspect_container("shop-api-api-1").await.unwrap().mounts;
+        assert_eq!(mounts[0].name.as_deref(), Some("shop-api_uploads"));
     }
 
     #[tokio::test]

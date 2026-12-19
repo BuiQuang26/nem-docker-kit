@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use nem_core::{
     ActiveTransport, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
     DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    PullResult, ServerInfo, ServerProfile, TransportPreference,
+    PullResult, ServerInfo, ServerProfile, TransportPreference, VolumeCreate, VolumeDetail,
+    VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
 use tokio::sync::{Mutex, OnceCell};
@@ -223,6 +224,30 @@ impl DockerApi for RemoteHost {
 
     async fn prune_images(&self, all: bool) -> Result<ImagesRemoved, DockerError> {
         self.docker.prune_images(all).await
+    }
+
+    async fn list_volumes(&self) -> Result<Vec<VolumeSummary>, DockerError> {
+        self.docker.list_volumes().await
+    }
+
+    async fn volume_usage(&self) -> Result<Vec<VolumeUsage>, DockerError> {
+        self.docker.volume_usage().await
+    }
+
+    async fn inspect_volume(&self, name: &str) -> Result<VolumeDetail, DockerError> {
+        self.docker.inspect_volume(name).await
+    }
+
+    async fn create_volume(&self, spec: &VolumeCreate) -> Result<VolumeDetail, DockerError> {
+        self.docker.create_volume(spec).await
+    }
+
+    async fn remove_volume(&self, name: &str) -> Result<(), DockerError> {
+        self.docker.remove_volume(name).await
+    }
+
+    async fn prune_volumes(&self, all: bool) -> Result<VolumesRemoved, DockerError> {
+        self.docker.prune_volumes(all).await
     }
 }
 

@@ -86,6 +86,9 @@ export function useContainerActions(
       void queryClient.invalidateQueries({ queryKey: ["container", serverId] });
       void queryClient.invalidateQueries({ queryKey: ["overview", serverId] });
       void queryClient.invalidateQueries({ queryKey: ["servers"] });
+      // Removing a container frees its volumes (and may delete anonymous ones).
+      void queryClient.invalidateQueries({ queryKey: ["volumes", serverId] });
+      void queryClient.invalidateQueries({ queryKey: ["volumeUsage", serverId] });
     },
   });
 

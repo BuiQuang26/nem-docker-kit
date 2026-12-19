@@ -3,7 +3,8 @@
 use nem_core::{
     ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerStats, DiskUsage,
     DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    PullResult, ServerId, ServerInfo, ServerProfile, group_by_compose,
+    PullResult, ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary,
+    VolumeUsage, VolumesRemoved, group_by_compose, is_valid_volume_name,
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
@@ -208,6 +209,64 @@ pub async fn prune_images(
 }
 
 #[tauri::command]
+pub async fn list_volumes(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<Vec<VolumeSummary>, CommandError> {
+    list_volumes_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn volume_usage(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<Vec<VolumeUsage>, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state.backend(&server_id).await?.volume_usage().await?)
+}
+
+#[tauri::command]
+pub async fn inspect_volume(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    name: String,
+) -> Result<VolumeDetail, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .inspect_volume(&name)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn create_volume(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    spec: VolumeCreate,
+) -> Result<VolumeDetail, CommandError> {
+    create_volume_impl(&state, &server_id, spec).await
+}
+
+#[tauri::command]
+pub async fn remove_volume(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    name: String,
+) -> Result<(), CommandError> {
+    remove_volume_impl(&state, &server_id, &name).await
+}
+
+#[tauri::command]
+pub async fn prune_volumes(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    all: bool,
+) -> Result<VolumesRemoved, CommandError> {
+    prune_volumes_impl(&state, &server_id, all).await
+}
+
+#[tauri::command]
 pub async fn connect_server(
     state: State<'_, AppState>,
     server_id: ServerId,
@@ -406,6 +465,86 @@ async fn prune_images_impl(
     Ok(state.backend(id).await?.prune_images(all).await?)
 }
 
+async fn list_volumes_impl(
+    state: &AppState,
+    id: &ServerId,
+) -> Result<Vec<VolumeSummary>, CommandError> {
+    state.profile(id)?;
+    let mut volumes = state.backend(id).await?.list_volumes().await?;
+    volumes.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(volumes)
+}
+
+/// Trims the form; an empty name or driver means "let the daemon pick".
+fn clean_volume_spec(spec: VolumeCreate) -> Result<VolumeCreate, CommandError> {
+    let some = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let name = some(spec.name);
+    if let Some(n) = &name {
+        if !is_valid_volume_name(n) {
+            return Err(CommandError::invalid(
+                "name",
+                format!("invalid volume name {n:?}"),
+            ));
+        }
+    }
+    let driver = some(spec.driver);
+    if driver
+        .as_deref()
+        .is_some_and(|d| d.chars().any(char::is_whitespace))
+    {
+        return Err(CommandError::invalid("driver", "invalid driver name"));
+    }
+    let clean = |m: std::collections::BTreeMap<String, String>, field| {
+        m.into_iter()
+            .map(|(k, v)| {
+                let k = k.trim().to_owned();
+                if k.is_empty() {
+                    Err(CommandError::invalid(field, "empty key"))
+                } else {
+                    Ok((k, v.trim().to_owned()))
+                }
+            })
+            .collect::<Result<_, _>>()
+    };
+    Ok(VolumeCreate {
+        name,
+        driver,
+        labels: clean(spec.labels, "labels")?,
+        driver_opts: clean(spec.driver_opts, "driverOpts")?,
+    })
+}
+
+async fn create_volume_impl(
+    state: &AppState,
+    id: &ServerId,
+    spec: VolumeCreate,
+) -> Result<VolumeDetail, CommandError> {
+    state.profile(id)?;
+    let spec = clean_volume_spec(spec)?;
+    tracing::info!(server = %id, name = ?spec.name, driver = ?spec.driver, "create volume");
+    Ok(state.backend(id).await?.create_volume(&spec).await?)
+}
+
+async fn remove_volume_impl(
+    state: &AppState,
+    id: &ServerId,
+    name: &str,
+) -> Result<(), CommandError> {
+    state.profile(id)?;
+    tracing::info!(server = %id, name, "remove volume");
+    Ok(state.backend(id).await?.remove_volume(name).await?)
+}
+
+async fn prune_volumes_impl(
+    state: &AppState,
+    id: &ServerId,
+    all: bool,
+) -> Result<VolumesRemoved, CommandError> {
+    state.profile(id)?;
+    tracing::info!(server = %id, all, "prune volumes");
+    Ok(state.backend(id).await?.prune_volumes(all).await?)
+}
+
 async fn disk_usage_impl(state: &AppState, id: &ServerId) -> Result<DiskUsage, CommandError> {
     state.profile(id)?;
     Ok(state.backend(id).await?.disk_usage().await?)
@@ -572,6 +711,44 @@ mod tests {
         assert_eq!(after.len(), images.len() + 1 - 5);
         let overview = server_overview_impl(&state, &id).await.unwrap();
         assert_eq!(overview.info.unwrap().images as usize, after.len());
+    }
+
+    #[tokio::test]
+    async fn volume_commands_on_a_demo_server() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        let vols = list_volumes_impl(&state, &id).await.unwrap();
+        assert!(vols.windows(2).all(|w| w[0].name <= w[1].name), "by name");
+
+        let err = remove_volume_impl(&state, &id, "shop-api_uploads")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerConflict");
+        let err = remove_volume_impl(&state, &id, "../x").await.unwrap_err();
+        assert_eq!(err.code, "docker");
+
+        let bad = VolumeCreate {
+            name: Some("has space".into()),
+            ..Default::default()
+        };
+        let err = create_volume_impl(&state, &id, bad).await.unwrap_err();
+        assert_eq!((err.code, err.field), ("invalid", Some("name")));
+        let mut spec = VolumeCreate {
+            name: Some("  media ".into()),
+            driver: Some(" ".into()),
+            ..Default::default()
+        };
+        spec.labels.insert(" team ".into(), " web ".into());
+        let made = create_volume_impl(&state, &id, spec).await.unwrap();
+        assert_eq!(made.volume.name, "media");
+        assert_eq!(made.volume.driver, "local");
+        assert_eq!(made.volume.labels["team"], "web");
+
+        remove_volume_impl(&state, &id, "media").await.unwrap();
+        let pruned = prune_volumes_impl(&state, &id, false).await.unwrap();
+        assert_eq!(pruned.deleted.len(), 2);
+        let after = list_volumes_impl(&state, &id).await.unwrap();
+        assert_eq!(after.len(), vols.len() - 2);
     }
 
     #[tokio::test]
@@ -880,6 +1057,73 @@ mod tests {
         prune_images_impl(&state, &id, false).await.unwrap();
         let after = list_images_impl(&state, &id).await.unwrap();
         assert!(after.iter().any(|i| i.id == used.id));
+    }
+
+    /// Volume calls over HTTP-over-SSH against the test host: create with
+    /// labels, list, sizes, inspect, refused while in use, remove, and a
+    /// prune of unused anonymous volumes only.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn volume_calls_against_local_test_server() {
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+        let backend = state.backend(&id).await.unwrap();
+        let name = "nem-test-volume";
+        let _ = backend.remove_volume(name).await;
+
+        let mut spec = VolumeCreate {
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        spec.labels.insert("nem.test".into(), "yes".into());
+        let made = create_volume_impl(&state, &id, spec).await.unwrap();
+        assert_eq!(made.volume.labels["nem.test"], "yes");
+        assert!(made.volume.created > 0);
+        assert!(!made.volume.anonymous);
+
+        let vols = list_volumes_impl(&state, &id).await.unwrap();
+        assert!(vols.iter().any(|v| v.name == name));
+        let usage = backend.volume_usage().await.unwrap();
+        let mine = usage.iter().find(|u| u.name == name).unwrap();
+        assert_eq!(mine.ref_count, Some(0));
+        let d = backend.inspect_volume(name).await.unwrap();
+        assert_eq!(d.volume.driver, "local");
+        assert!(d.raw.contains(name));
+
+        // The seed: cache mounts the compose volume, web an anonymous one.
+        let redis = vols
+            .iter()
+            .find(|v| v.name == "shop-api_redis-data")
+            .unwrap();
+        assert_eq!(redis.compose_project.as_deref(), Some("shop-api"));
+        let containers = backend.list_containers(true).await.unwrap();
+        let web = containers
+            .iter()
+            .find(|c| c.name == "shop-api-web-1")
+            .unwrap();
+        let anon = vols.iter().find(|v| v.name == web.volumes[0].name).unwrap();
+        assert!(anon.anonymous);
+        assert_eq!(web.volumes[0].destination, "/var/cache/nginx");
+        let used = usage.iter().find(|u| u.name == redis.name).unwrap();
+        assert_eq!(used.ref_count, Some(1));
+        // In use: refused.
+        let err = remove_volume_impl(&state, &id, &redis.name)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerConflict", "{}", err.message);
+
+        remove_volume_impl(&state, &id, name).await.unwrap();
+        let err = backend.inspect_volume(name).await.unwrap_err();
+        assert!(matches!(err, DockerError::Api { status: 404, .. }));
+        // Anonymous only: the unused named seed volume stays.
+        prune_volumes_impl(&state, &id, false).await.unwrap();
+        let after = list_volumes_impl(&state, &id).await.unwrap();
+        assert!(after.iter().any(|v| v.name == "old-data"));
+        assert!(after.iter().any(|v| v.name == anon.name), "in use");
     }
 
     /// The Add server flow against the test host: probe → save → refused

@@ -10,9 +10,12 @@ pub mod detail;
 pub mod host;
 pub mod image;
 pub mod server;
+pub mod volume;
 
 pub use compose::{ContainerGroup, group_by_compose};
-pub use container::{ComposeRef, ContainerState, ContainerSummary, PortMapping, StatsSnapshot};
+pub use container::{
+    ComposeRef, ContainerState, ContainerSummary, PortMapping, StatsSnapshot, VolumeMount,
+};
 pub use detail::{
     ContainerAction, ContainerDetail, ContainerStats, LogLine, LogStream, LogsQuery, MountInfo,
     NetworkAttachment, is_valid_container_ref,
@@ -24,4 +27,8 @@ pub use image::{
 pub use server::{
     ActiveTransport, AuthMethod, ConnectionState, ServerId, ServerInfo, ServerProfile,
     TransportPreference,
+};
+pub use volume::{
+    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved, is_anonymous_name,
+    is_valid_volume_name,
 };

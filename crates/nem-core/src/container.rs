@@ -96,6 +96,19 @@ pub struct ContainerSummary {
     pub ports: Vec<PortMapping>,
     pub compose: Option<ComposeRef>,
     pub stats: Option<StatsSnapshot>,
+    /// Named and anonymous volumes it mounts (bind mounts left out).
+    #[serde(default)]
+    pub volumes: Vec<VolumeMount>,
+}
+
+/// A volume mounted into a container, from `GET /containers/json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeMount {
+    pub name: String,
+    /// Path inside the container.
+    pub destination: String,
+    pub read_only: bool,
 }
 
 impl ContainerSummary {

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use nem_core::{
     ComposeRef, ContainerState, ContainerSummary, DiskPart, DiskUsage, DockerEvent, ImageSummary,
-    PortMapping,
+    PortMapping, VolumeMount,
 };
 use serde::Deserialize;
 
@@ -31,6 +31,25 @@ struct RawContainer {
     ports: Vec<RawPort>,
     #[serde(default)]
     labels: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    mounts: Option<Vec<RawMount>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RawMount {
+    #[serde(rename = "Type", default)]
+    kind: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    destination: String,
+    #[serde(rename = "RW", default = "yes")]
+    rw: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +146,19 @@ fn into_summary(raw: RawContainer) -> ContainerSummary {
         created: raw.created,
         ports,
         stats: None,
+        volumes: raw
+            .mounts
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| m.kind == "volume")
+            .filter_map(|m| {
+                Some(VolumeMount {
+                    name: m.name.filter(|n| !n.is_empty())?,
+                    destination: m.destination,
+                    read_only: !m.rw,
+                })
+            })
+            .collect(),
     }
 }
 
@@ -392,6 +424,11 @@ mod tests {
           "com.docker.compose.service": "api",
           "com.docker.compose.project.working_dir": "/srv/shop-api"
         },
+        "Mounts": [
+          {"Type": "volume", "Name": "shop-api_uploads", "Destination": "/app/uploads", "RW": true},
+          {"Type": "volume", "Name": "cache", "Destination": "/cache", "RW": false},
+          {"Type": "bind", "Source": "/srv/shop-api/config", "Destination": "/app/config", "RW": false}
+        ],
         "SomeFieldFromTheFuture": true
       },
       {
@@ -416,11 +453,16 @@ mod tests {
         assert_eq!(api.state, ContainerState::Running);
         assert_eq!(api.ports.len(), 1, "IPv4/IPv6 duplicates are merged");
         assert_eq!(api.compose.as_ref().unwrap().project, "shop-api");
+        assert_eq!(api.volumes.len(), 2, "bind mounts are left out");
+        assert_eq!(api.volumes[0].name, "shop-api_uploads");
+        assert!(!api.volumes[0].read_only);
+        assert!(api.volumes[1].read_only);
 
         let backup = &list[1];
         assert_eq!(backup.state, ContainerState::Exited);
         assert_eq!(backup.exit_code, Some(1));
         assert!(backup.compose.is_none());
+        assert!(backup.volumes.is_empty());
     }
 
     #[test]
