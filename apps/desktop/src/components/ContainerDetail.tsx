@@ -388,7 +388,7 @@ function InspectTab({ detail: d }: { detail: ContainerDetail }) {
 const SECRET_KEY = /(PASS|SECRET|TOKEN|KEY|CREDENTIAL|PRIVATE|AUTH)/i;
 const URL_WITH_PASSWORD = /:\/\/[^/\s:@]+:[^@\s]+@/;
 
-function EnvTab({ env }: { env: string[] }) {
+export function EnvTab({ env }: { env: string[] }) {
   const { t } = useTranslation();
   const [reveal, setReveal] = useState(false);
   const rows = env.map((e) => {

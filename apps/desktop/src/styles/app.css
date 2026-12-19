@@ -1832,3 +1832,71 @@ select {
   font-size: 10px;
   font-weight: 500;
 }
+
+/* ----- Images ----- */
+.toolbar-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+.banners {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 28px;
+}
+.banners:empty {
+  display: none;
+}
+.banners .banner {
+  margin: 0;
+}
+.banners:not(:empty) {
+  margin-bottom: 12px;
+}
+.detail > .banners:not(:empty) {
+  margin-top: 12px;
+  margin-bottom: 0;
+}
+.banner-info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sort-btn:hover {
+  color: var(--text);
+}
+.pre-line {
+  white-space: pre-line;
+}
+.layers .step-cmd {
+  white-space: pre-wrap;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.layer-size {
+  position: relative;
+  display: inline-block;
+  min-width: 72px;
+  padding-bottom: 5px;
+}
+.layer-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  min-width: 2px;
+  border-radius: 2px;
+  background: var(--accent-2);
+}

@@ -12,6 +12,8 @@ import type {
 } from "./api/types";
 import { ContainerDetailView } from "./components/ContainerDetail";
 import { ContainersView } from "./components/ContainersView";
+import { ImageDetailView } from "./components/ImageDetail";
+import { ImagesView } from "./components/ImagesView";
 import { OverviewView } from "./components/OverviewView";
 import { ResourceTabs, type Tab } from "./components/ResourceTabs";
 import { ServerDialog } from "./components/ServerDialog";
@@ -27,9 +29,16 @@ export function App() {
   const [tab, setTabState] = useState<Tab>("overview");
   /** Container opened from the list (its page replaces the list). */
   const [openContainer, setOpenContainer] = useState<string | null>(null);
+  /** Image opened from the Images list. */
+  const [openImage, setOpenImage] = useState<string | null>(null);
   const setTab = (next: Tab) => {
     setTabState(next);
     setOpenContainer(null);
+    setOpenImage(null);
+  };
+  const showContainer = (id: string) => {
+    setTab("containers");
+    setOpenContainer(id);
   };
   const [dialog, setDialog] = useState<DialogState>(null);
 
@@ -82,6 +91,7 @@ export function App() {
   const selectServer = (id: ServerId) => {
     setSelected(id);
     setOpenContainer(null);
+    setOpenImage(null);
     connect.reset();
     trustAndConnect.reset();
   };
@@ -164,6 +174,27 @@ export function App() {
             />
           ) : tab === "overview" && overview.data ? (
             <OverviewView overview={overview.data} groups={groups.data} onOpen={setTab} />
+          ) : tab === "images" && overview.data ? (
+            openImage ? (
+              <ImageDetailView
+                key={openImage}
+                serverId={overview.data.profile.id}
+                serverName={overview.data.profile.name}
+                production={overview.data.profile.production}
+                imageId={openImage}
+                containers={groups.data?.flatMap((g) => g.containers)}
+                onBack={() => setOpenImage(null)}
+                onOpenContainer={showContainer}
+              />
+            ) : (
+              <ImagesView
+                key={overview.data.profile.id}
+                serverId={overview.data.profile.id}
+                production={overview.data.profile.production}
+                containers={groups.data?.flatMap((g) => g.containers)}
+                onOpen={setOpenImage}
+              />
+            )
           ) : tab !== "containers" ? (
             <div className="empty">
               <h2>{t("comingSoon.title")}</h2>

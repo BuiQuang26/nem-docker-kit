@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use nem_core::{
     ActiveTransport, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
-    DockerEvent, HostStats, ImageSummary, LogLine, LogsQuery, ServerInfo, ServerProfile,
-    TransportPreference,
+    DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
+    PullResult, ServerInfo, ServerProfile, TransportPreference,
 };
 use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
 use tokio::sync::{Mutex, OnceCell};
@@ -203,6 +203,26 @@ impl DockerApi for RemoteHost {
 
     async fn container_stats(&self, id: &str) -> Result<ContainerStats, DockerError> {
         self.docker.container_stats(id).await
+    }
+
+    async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {
+        self.docker.inspect_image(reference).await
+    }
+
+    async fn pull_image(&self, reference: &str) -> Result<PullResult, DockerError> {
+        self.docker.pull_image(reference).await
+    }
+
+    async fn remove_image(
+        &self,
+        reference: &str,
+        force: bool,
+    ) -> Result<ImagesRemoved, DockerError> {
+        self.docker.remove_image(reference, force).await
+    }
+
+    async fn prune_images(&self, all: bool) -> Result<ImagesRemoved, DockerError> {
+        self.docker.prune_images(all).await
     }
 }
 

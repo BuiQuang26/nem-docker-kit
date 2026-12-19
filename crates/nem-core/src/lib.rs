@@ -8,6 +8,7 @@ pub mod compose;
 pub mod container;
 pub mod detail;
 pub mod host;
+pub mod image;
 pub mod server;
 
 pub use compose::{ContainerGroup, group_by_compose};
@@ -17,6 +18,9 @@ pub use detail::{
     NetworkAttachment, is_valid_container_ref,
 };
 pub use host::{DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageSummary};
+pub use image::{
+    ImageDetail, ImageLayer, ImagesRemoved, PullResult, is_valid_image_ref, with_default_tag,
+};
 pub use server::{
     ActiveTransport, AuthMethod, ConnectionState, ServerId, ServerInfo, ServerProfile,
     TransportPreference,

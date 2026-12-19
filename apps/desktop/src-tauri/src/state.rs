@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use nem_core::{
     ActiveTransport, AuthMethod, ConnectionState, ContainerAction, ContainerDetail, ContainerStats,
-    ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageSummary, LogLine, LogsQuery,
-    ServerId, ServerInfo, ServerProfile, TransportPreference,
+    ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
+    LogLine, LogsQuery, PullResult, ServerId, ServerInfo, ServerProfile, TransportPreference,
 };
 use nem_docker::mock::MockDocker;
 use nem_docker::{DockerApi, DockerError};
@@ -109,6 +109,38 @@ impl Backend {
         match self {
             Self::Mock(m) => m.container_stats(id).await,
             Self::Remote(r) => r.container_stats(id).await,
+        }
+    }
+
+    pub async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {
+        match self {
+            Self::Mock(m) => m.inspect_image(reference).await,
+            Self::Remote(r) => r.inspect_image(reference).await,
+        }
+    }
+
+    pub async fn pull_image(&self, reference: &str) -> Result<PullResult, DockerError> {
+        match self {
+            Self::Mock(m) => m.pull_image(reference).await,
+            Self::Remote(r) => r.pull_image(reference).await,
+        }
+    }
+
+    pub async fn remove_image(
+        &self,
+        reference: &str,
+        force: bool,
+    ) -> Result<ImagesRemoved, DockerError> {
+        match self {
+            Self::Mock(m) => m.remove_image(reference, force).await,
+            Self::Remote(r) => r.remove_image(reference, force).await,
+        }
+    }
+
+    pub async fn prune_images(&self, all: bool) -> Result<ImagesRemoved, DockerError> {
+        match self {
+            Self::Mock(m) => m.prune_images(all).await,
+            Self::Remote(r) => r.prune_images(all).await,
         }
     }
 

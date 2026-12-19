@@ -19,6 +19,8 @@ struct RawContainer {
     #[serde(default)]
     names: Vec<String>,
     image: String,
+    #[serde(rename = "ImageID", default)]
+    image_id: String,
     #[serde(default)]
     state: String,
     #[serde(default)]
@@ -119,6 +121,7 @@ fn into_summary(raw: RawContainer) -> ContainerSummary {
         id: raw.id,
         name,
         image: raw.image,
+        image_id: raw.image_id,
         state: ContainerState::from_docker(&raw.state),
         status: raw.status,
         created: raw.created,

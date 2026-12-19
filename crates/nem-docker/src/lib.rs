@@ -10,6 +10,7 @@
 
 pub mod container;
 pub mod http;
+pub mod image;
 pub mod mock;
 pub mod parse;
 
@@ -19,7 +20,7 @@ use std::future::Future;
 
 use nem_core::{
     ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
-    ImageSummary, LogLine, LogsQuery, ServerInfo,
+    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, PullResult, ServerInfo,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +90,34 @@ pub trait DockerApi: Send + Sync {
         &self,
         id: &str,
     ) -> impl Future<Output = Result<ContainerStats, DockerError>> + Send;
+
+    /// `GET /images/{name}/json` and `/history`.
+    fn inspect_image(
+        &self,
+        reference: &str,
+    ) -> impl Future<Output = Result<ImageDetail, DockerError>> + Send;
+
+    /// `POST /images/create`; waits until the pull ends. `reference`
+    /// without a tag pulls `:latest`.
+    fn pull_image(
+        &self,
+        reference: &str,
+    ) -> impl Future<Output = Result<PullResult, DockerError>> + Send;
+
+    /// `DELETE /images/{name}`. A tag only untags when the image has other
+    /// tags; `force` also removes an image stopped containers use.
+    fn remove_image(
+        &self,
+        reference: &str,
+        force: bool,
+    ) -> impl Future<Output = Result<ImagesRemoved, DockerError>> + Send;
+
+    /// `POST /images/prune`: dangling images, or with `all` every image no
+    /// container uses.
+    fn prune_images(
+        &self,
+        all: bool,
+    ) -> impl Future<Output = Result<ImagesRemoved, DockerError>> + Send;
 }
 
 /// Most log lines one call returns, whatever the tail asked for.
@@ -96,6 +125,24 @@ pub const MAX_LOG_LINES: u32 = 10_000;
 
 /// Seconds the daemon waits for a container to stop before killing it.
 pub const STOP_TIMEOUT_SECS: u32 = 10;
+
+/// Longest a pull may take (big images over a slow link).
+pub const PULL_TIMEOUT_SECS: u64 = 30 * 60;
+
+/// Longest a prune may take (the daemon deletes layers one by one).
+pub const PRUNE_TIMEOUT_SECS: u64 = 10 * 60;
+
+/// Refuses image references that are not one, or would change the API path.
+pub fn check_image_ref(reference: &str) -> Result<(), DockerError> {
+    if nem_core::is_valid_image_ref(reference) {
+        Ok(())
+    } else {
+        Err(DockerError::Api {
+            status: 400,
+            message: format!("invalid image reference {reference:?}"),
+        })
+    }
+}
 
 /// Refuses ids that would change the API path (`..`, `?`, `/`).
 pub fn check_container_ref(id: &str) -> Result<(), DockerError> {

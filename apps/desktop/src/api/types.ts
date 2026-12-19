@@ -156,6 +156,8 @@ export interface ContainerSummary {
   id: string;
   name: string;
   image: string;
+  /** `sha256:…` of the image the container runs. */
+  imageId: string;
   state: ContainerState;
   status: string;
   exitCode: number | null;
@@ -307,4 +309,50 @@ export interface ContainerStats {
   blkRead: number;
   blkWrite: number;
   pids: number | null;
+}
+
+export interface ImageLayer {
+  created: number;
+  /** Dockerfile step, e.g. `RUN /bin/sh -c apt-get install …`. */
+  createdBy: string;
+  size: number;
+  comment: string | null;
+}
+
+export interface ImageDetail {
+  id: string;
+  tags: string[];
+  digests: string[];
+  created: number;
+  size: number;
+  /** `linux/amd64`, `linux/arm64/v8`, … */
+  platform: string;
+  author: string | null;
+  entrypoint: string[];
+  cmd: string[];
+  workingDir: string | null;
+  user: string | null;
+  /** `KEY=value`; may hold secrets, so the UI masks values. */
+  env: string[];
+  exposedPorts: string[];
+  volumes: string[];
+  labels: Record<string, string>;
+  layerCount: number;
+  /** Build steps, newest first. */
+  history: ImageLayer[];
+  raw: string;
+}
+
+export interface PullResult {
+  /** With the tag filled in (`nginx` → `nginx:latest`). */
+  reference: string;
+  status: string;
+  upToDate: boolean;
+}
+
+export interface ImagesRemoved {
+  untagged: string[];
+  deleted: string[];
+  /** Bytes freed; only prune reports it. */
+  spaceReclaimed: number;
 }

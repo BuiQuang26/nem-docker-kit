@@ -14,14 +14,14 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use nem_core::{
     ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
-    ImageSummary, LogLine, LogsQuery, ServerInfo,
+    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, PullResult, ServerInfo,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
 use crate::{
-    DockerApi, DockerError, LISTED_EVENTS, MAX_LOG_LINES, STOP_TIMEOUT_SECS, check_container_ref,
-    container, parse,
+    DockerApi, DockerError, LISTED_EVENTS, MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS,
+    STOP_TIMEOUT_SECS, check_container_ref, check_image_ref, container, image, parse,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -110,15 +110,7 @@ impl<C: Connector> HttpDocker<C> {
                 continue;
             }
 
-            let req = Request::builder()
-                .method(method.clone())
-                .uri(path)
-                .header(hyper::header::HOST, "docker")
-                .header(hyper::header::USER_AGENT, "nem-docker-kit/0.1")
-                .body(Full::new(Bytes::new()))
-                .map_err(|e| DockerError::Transport(e.to_string()))?;
-
-            let resp = match sender.send_request(req).await {
+            let resp = match sender.send_request(build_request(&method, path)?).await {
                 Ok(resp) => resp,
                 Err(e) if attempt == 0 && (e.is_canceled() || (idempotent && e.is_closed())) => {
                     *conn = None;
@@ -127,23 +119,37 @@ impl<C: Connector> HttpDocker<C> {
                 Err(e) => return Err(DockerError::Transport(format!("{path}: {e}"))),
             };
 
-            let status = resp.status();
-            let body = resp
-                .into_body()
-                .collect()
-                .await
-                .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?
-                .to_bytes();
-
-            // 304: "already started" / "already stopped".
-            if !status.is_success() && status != StatusCode::NOT_MODIFIED {
-                return Err(api_error(status, &body));
-            }
-            return Ok(body);
+            return read_response(path, resp).await;
         }
         Err(DockerError::Transport(format!(
             "{path}: connection closed twice"
         )))
+    }
+
+    /// A long request (pull, prune) on a connection of its own, so the
+    /// shared one stays free for the screens' polling meanwhile. Never
+    /// retried: it is not a GET.
+    async fn request_alone(
+        &self,
+        method: Method,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<Bytes, DockerError> {
+        let run = async {
+            let mut sender = self.open().await?;
+            sender
+                .ready()
+                .await
+                .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?;
+            let resp = sender
+                .send_request(build_request(&method, path)?)
+                .await
+                .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?;
+            read_response(path, resp).await
+        };
+        tokio::time::timeout(timeout, run)
+            .await
+            .map_err(|_| DockerError::Transport(format!("{path}: timed out")))?
     }
 
     async fn open(&self) -> Result<SendRequest<Full<Bytes>>, DockerError> {
@@ -158,6 +164,35 @@ impl<C: Connector> HttpDocker<C> {
         });
         Ok(sender)
     }
+}
+
+fn build_request(method: &Method, path: &str) -> Result<Request<Full<Bytes>>, DockerError> {
+    Request::builder()
+        .method(method.clone())
+        .uri(path)
+        .header(hyper::header::HOST, "docker")
+        .header(hyper::header::USER_AGENT, "nem-docker-kit/0.1")
+        .body(Full::new(Bytes::new()))
+        .map_err(|e| DockerError::Transport(e.to_string()))
+}
+
+async fn read_response(
+    path: &str,
+    resp: hyper::Response<hyper::body::Incoming>,
+) -> Result<Bytes, DockerError> {
+    let status = resp.status();
+    let body = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?
+        .to_bytes();
+
+    // 304: "already started" / "already stopped".
+    if !status.is_success() && status != StatusCode::NOT_MODIFIED {
+        return Err(api_error(status, &body));
+    }
+    Ok(body)
 }
 
 fn api_error(status: StatusCode, body: &[u8]) -> DockerError {
@@ -314,6 +349,59 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
                 .await?,
         )
     }
+
+    async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {
+        check_image_ref(reference)?;
+        let inspect = self
+            .versioned_get(&format!("/images/{reference}/json"))
+            .await?;
+        let history = self
+            .versioned_get(&format!("/images/{reference}/history"))
+            .await?;
+        image::detail_from_json(&inspect, &history)
+    }
+
+    async fn pull_image(&self, reference: &str) -> Result<PullResult, DockerError> {
+        check_image_ref(reference)?;
+        let reference = nem_core::with_default_tag(reference);
+        let path = self
+            .versioned(&format!(
+                "/images/create?fromImage={}",
+                percent_encode(&reference)
+            ))
+            .await?;
+        let body = self
+            .request_alone(Method::POST, &path, Duration::from_secs(PULL_TIMEOUT_SECS))
+            .await?;
+        image::pull_result_from_stream(&reference, &body)
+    }
+
+    async fn remove_image(
+        &self,
+        reference: &str,
+        force: bool,
+    ) -> Result<ImagesRemoved, DockerError> {
+        check_image_ref(reference)?;
+        let path = self
+            .versioned(&format!("/images/{reference}?force={force}"))
+            .await?;
+        image::removed_from_json(&self.request(Method::DELETE, &path).await?)
+    }
+
+    async fn prune_images(&self, all: bool) -> Result<ImagesRemoved, DockerError> {
+        // dangling=false: every image without a container, tagged or not.
+        let filters = serde_json::json!({ "dangling": [(!all).to_string()] }).to_string();
+        let path = self
+            .versioned(&format!(
+                "/images/prune?filters={}",
+                percent_encode(&filters)
+            ))
+            .await?;
+        let body = self
+            .request_alone(Method::POST, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
+            .await?;
+        image::pruned_from_json(&body)
+    }
 }
 
 /// `{"type":["container","image"],"event":[…]}`, percent-encoded.
@@ -323,8 +411,13 @@ fn events_filter() -> String {
         "event": LISTED_EVENTS,
     })
     .to_string();
-    let mut out = String::with_capacity(json.len() * 2);
-    for b in json.bytes() {
+    percent_encode(&json)
+}
+
+/// Percent-encodes everything but RFC 3986 unreserved characters.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
         } else {

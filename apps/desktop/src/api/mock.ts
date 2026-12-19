@@ -14,11 +14,15 @@ import type {
   DiskUsage,
   DockerEvent,
   HostStats,
+  ImageDetail,
+  ImageLayer,
   ImageSummary,
+  ImagesRemoved,
   LogLine,
   LogsQuery,
   ServerInfo,
   ProbeReport,
+  PullResult,
   ServerInput,
   ServerListItem,
   ServerProfile,
@@ -83,6 +87,7 @@ function c(
     id: name.padEnd(64, "0").replace(/[^0-9a-f]/g, "a").slice(0, 64),
     name,
     image,
+    imageId: imageIdOf(image),
     state,
     status,
     exitCode: exit ? Number(exit[1]) : null,
@@ -132,33 +137,56 @@ const hosts: Record<string, { info: ServerInfo; containers: ContainerSummary[] }
   },
 };
 
-function image(tag: string, sizeMb: number, containers: number): ImageSummary {
+/** Deterministic 64-hex-char id (FNV-1a, repeated), like the Rust mock. */
+function fakeHex(name: string): string {
+  let h = 0x811c9dc5;
+  let out = "";
+  while (out.length < 64) {
+    for (let i = 0; i < name.length; i++) {
+      h ^= name.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    out += h.toString(16).padStart(8, "0");
+  }
+  return out.slice(0, 64);
+}
+
+function imageIdOf(tag: string): string {
+  return `sha256:${fakeHex(tag)}`;
+}
+
+/** A sample image; names like `<none>#2` stand for dangling images. */
+function image(tag: string, sizeMb: number, ageDays?: number): ImageSummary {
   const dangling = tag.startsWith("<none>");
   return {
-    id: `sha256:${tag}`,
+    id: imageIdOf(tag),
     tags: dangling ? ["<none>:<none>"] : [tag],
     size: sizeMb * MB,
-    created: now() - 7 * DAY,
-    containers,
+    created: now() - (ageDays ?? 2 + (parseInt(fakeHex(tag).slice(2, 4), 16) % 40)) * DAY,
+    containers: null,
   };
 }
 
-const apiImages: ImageSummary[] = [
-  image("ghcr.io/nem/shop-api:1.8.2", 412, 2),
-  image("ghcr.io/nem/shop-api:1.8.1", 409, 0),
-  image("redis:7.4-alpine", 41, 1),
-  image("nginx:1.27", 192, 1),
-  image("prom/prometheus:v2.54", 285, 1),
-  image("grafana/grafana:11.2", 468, 1),
-  image("restic/restic:0.17", 38, 1),
-  image("postgres:16", 431, 0),
-  image("node:20-alpine", 135, 0),
-  image("traefik:v3.1", 172, 0),
-  image("n8nio/n8n:1.62", 1210, 0),
-  image("alpine:3.20", 8, 0),
-  image("busybox:1.36", 4, 0),
-  ...[0, 1, 2, 3, 4].map((i) => image(`<none>#${i}`, 300 + 40 * i, 0)),
-];
+const apiImages = (): ImageSummary[] => {
+  const list = [
+    image("ghcr.io/nem/shop-api:1.8.2", 412, 3),
+    image("ghcr.io/nem/shop-api:1.8.1", 409, 10),
+    image("redis:7.4-alpine", 41),
+    image("nginx:1.27", 192),
+    image("prom/prometheus:v2.54", 285),
+    image("grafana/grafana:11.2", 468),
+    image("restic/restic:0.17", 38),
+    image("postgres:16", 431),
+    image("node:20-alpine", 135),
+    image("traefik:v3.1", 172),
+    image("n8nio/n8n:1.62", 1210),
+    image("alpine:3.20", 8),
+    image("busybox:1.36", 4),
+    ...[0, 1, 2, 3, 4].map((i) => image(`<none>#${i}`, 300 + 40 * i)),
+  ];
+  list[11].tags.push("alpine:latest");
+  return list;
+};
 
 const apiDisk: DiskUsage = {
   images: { count: 18, size: 6660 * MB, reclaimable: 2300 * MB },
@@ -198,9 +226,169 @@ function hostStats(id: string): HostStats {
   };
 }
 
+const imageStore: Record<string, ImageSummary[]> = {};
+
+/** The host's images (kept, so pulls and removals stick). */
+function storeOf(id: string): ImageSummary[] {
+  imageStore[id] ??=
+    id === "prod-api-01"
+      ? apiImages()
+      : [...new Set(hosts[id].containers.map((x) => x.image))].map((tag) => image(tag, 120));
+  return imageStore[id];
+}
+
 function imagesOf(id: string): ImageSummary[] {
-  if (id === "prod-api-01") return apiImages;
-  return [...new Set(hosts[id].containers.map((x) => x.image))].map((tag) => image(tag, 120, 1));
+  const containers = hosts[id].containers;
+  return storeOf(id).map((i) => ({
+    ...i,
+    tags: [...i.tags],
+    containers: containers.filter((c) => c.imageId === i.id).length,
+  }));
+}
+
+function withDefaultTag(ref: string): string {
+  const last = ref.split("/").pop() ?? ref;
+  return last.includes(":") || ref.includes("@") ? ref : `${ref}:latest`;
+}
+
+const IMAGE_REF = /^(?![/\-.:@])(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9_.\-/:@]{1,512}(?<![/:@])$/;
+
+function findImage(id: string, ref: string): ImageSummary {
+  if (!IMAGE_REF.test(ref)) throw fail("docker", `invalid image reference "${ref}"`);
+  const tag = withDefaultTag(ref);
+  const short = ref.replace(/^sha256:/, "");
+  const found = storeOf(id).find(
+    (i) =>
+      i.tags.includes(tag) ||
+      i.tags.includes(ref) ||
+      i.id === ref ||
+      (short.length >= 4 && i.id.slice(7).startsWith(short)),
+  );
+  if (!found) throw fail("dockerNotFound", `No such image: ${ref}`);
+  return found;
+}
+
+const BUSY_STATES: ContainerState[] = ["running", "restarting", "paused"];
+
+function removeImage(id: string, ref: string, force: boolean): ImagesRemoved {
+  const target = findImage(id, ref);
+  const tag = withDefaultTag(ref);
+  const store = storeOf(id);
+  if (target.tags.includes(tag) && target.tags.length > 1 && !force) {
+    target.tags = target.tags.filter((t) => t !== tag);
+    return { untagged: [tag], deleted: [], spaceReclaimed: 0 };
+  }
+  const users = hosts[id].containers.filter((c) => c.imageId === target.id);
+  const busy = users.find((c) => BUSY_STATES.includes(c.state));
+  if (busy)
+    throw fail(
+      "dockerConflict",
+      `conflict: unable to delete ${ref} (cannot be forced) - image is being used by running container ${busy.id.slice(0, 12)}`,
+    );
+  if (users.length > 0 && !force)
+    throw fail(
+      "dockerConflict",
+      `conflict: unable to remove repository reference "${ref}" (must force) - container ${users[0].id.slice(0, 12)} is using its referenced image ${target.id.slice(7, 19)}`,
+    );
+  store.splice(store.indexOf(target), 1);
+  return {
+    untagged: target.tags.filter((t) => !t.startsWith("<none>")),
+    deleted: [target.id],
+    spaceReclaimed: 0,
+  };
+}
+
+function pruneImages(id: string, all: boolean): ImagesRemoved {
+  const used = new Set(hosts[id].containers.map((c) => c.imageId));
+  const out: ImagesRemoved = { untagged: [], deleted: [], spaceReclaimed: 0 };
+  imageStore[id] = storeOf(id).filter((i) => {
+    const dangling = i.tags.every((t) => t === "<none>:<none>");
+    const gone = !used.has(i.id) && (all || dangling);
+    if (gone) {
+      out.untagged.push(...i.tags.filter((t) => !t.startsWith("<none>")));
+      out.deleted.push(i.id);
+      out.spaceReclaimed += i.size;
+    }
+    return !gone;
+  });
+  return out;
+}
+
+async function pullImage(id: string, raw: string): Promise<PullResult> {
+  const ref = withDefaultTag(raw.trim());
+  if (!IMAGE_REF.test(ref)) throw fail("docker", `invalid image reference "${raw}"`);
+  await new Promise((r) => setTimeout(r, 1500)); // registries are slow
+  if (ref.endsWith(":nope") || ref.includes("does-not-exist"))
+    throw fail("dockerNotFound", `manifest for ${ref} not found: manifest unknown`);
+  const store = storeOf(id);
+  if (store.some((i) => i.tags.includes(ref)))
+    return { reference: ref, status: `Status: Image is up to date for ${ref}`, upToDate: true };
+  store.unshift(image(ref, 20 + (parseInt(fakeHex(ref).slice(0, 2), 16) % 200), 3));
+  return { reference: ref, status: `Status: Downloaded newer image for ${ref}`, upToDate: false };
+}
+
+/** Inspect data for a sample image: its config is guessed from the name. */
+function imageDetailOf(i: ImageSummary): ImageDetail {
+  const tag = i.tags.find((t) => !t.startsWith("<none>"));
+  const repo = tag ? tag.slice(0, tag.lastIndexOf(":")) : "";
+  const name = repo.split("/").pop() ?? "";
+  const known: Record<string, [string[], string[], string[]]> = {
+    nginx: [["/docker-entrypoint.sh"], ["nginx", "-g", "daemon off;"], ["80/tcp"]],
+    redis: [["docker-entrypoint.sh"], ["redis-server"], ["6379/tcp"]],
+    postgres: [["docker-entrypoint.sh"], ["postgres"], ["5432/tcp"]],
+    prometheus: [["/bin/prometheus"], ["--config.file=/etc/prometheus/prometheus.yml"], ["9090/tcp"]],
+    grafana: [["/run.sh"], [], ["3000/tcp"]],
+    "shop-api": [[], ["node", "dist/server.js"], ["80/tcp"]],
+  };
+  const [entrypoint, cmd, ports] = known[name] ?? [[], ["/bin/sh"], []];
+  const base = Math.round(i.size * 0.55);
+  const deps = Math.round(i.size * 0.35);
+  const step = (ago: number, createdBy: string, size: number): ImageLayer => ({
+    created: i.created - ago,
+    createdBy,
+    size,
+    comment: size > 0 ? "buildkit.dockerfile.v0" : null,
+  });
+  const app = name === "shop-api";
+  return {
+    id: i.id,
+    tags: i.tags.filter((t) => !t.startsWith("<none>")),
+    digests: tag ? [`${repo}@sha256:${fakeHex(repo)}`] : [],
+    created: i.created,
+    size: i.size,
+    platform: "linux/amd64",
+    author: null,
+    entrypoint,
+    cmd,
+    workingDir: app ? "/app" : null,
+    user: app ? "node" : null,
+    env: [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      `${(name || "APP").toUpperCase().replace(/-/g, "_")}_VERSION=1.0`,
+      ...(app ? ["NPM_TOKEN=npm_sample-token-baked-into-image"] : []),
+    ],
+    exposedPorts: ports,
+    volumes: name === "postgres" ? ["/var/lib/postgresql/data"] : [],
+    labels: {
+      ...(app ? { "org.opencontainers.image.source": "https://github.com/nem/shop-api" } : {}),
+      "org.opencontainers.image.created": new Date(i.created * 1000).toISOString(),
+    },
+    layerCount: 3,
+    history: [
+      step(0, `CMD ${JSON.stringify(cmd)}`, 0),
+      step(0, `ENTRYPOINT ${JSON.stringify(entrypoint)}`, 0),
+      step(0, `EXPOSE map[${ports.map((p) => `${p}:{}`).join(" ")}]`, 0),
+      step(10, "COPY . /app # buildkit", i.size - base - deps),
+      step(
+        60,
+        "RUN /bin/sh -c apt-get update && apt-get install -y --no-install-recommends ca-certificates curl # buildkit",
+        deps,
+      ),
+      step(120, "ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 0),
+      step(9 * DAY, "ADD file:5d7b2a in /", base),
+    ],
+    raw: JSON.stringify({ Id: i.id, RepoTags: i.tags, Size: i.size, Note: "sample data" }, null, 2),
+  };
 }
 
 function diskOf(id: string): DiskUsage {
@@ -366,11 +554,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       })) as T;
     case "server_overview":
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (hosts[p.id]) hosts[p.id].info.images = storeOf(p.id).length;
       return {
         profile: p,
         address: `${p.user}@${p.host}:${p.port}`,
         connection: connections[p.id] ?? { state: "disconnected" },
-        info: connections[p.id]?.state === "connected" ? (hosts[p.id]?.info ?? null) : null,
+        info: connections[p.id]?.state === "connected" && hosts[p.id] ? { ...hosts[p.id].info } : null,
         builtin: builtinIds.has(p.id),
         hostKeyVerified:
           connections[p.id]?.state === "connected" && !builtinIds.has(p.id) ? true : null,
@@ -394,6 +583,19 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       }
       if (cmd === "recent_events") return (p.id === "prod-api-01" ? apiEvents() : []) as T;
       return hostStats(p.id) as T;
+    }
+    case "inspect_image":
+    case "pull_image":
+    case "remove_image":
+    case "prune_images": {
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (!hosts[p.id] || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
+      if (cmd === "inspect_image") return imageDetailOf(findImage(p.id, args!.image as string)) as T;
+      if (cmd === "pull_image") return (await pullImage(p.id, args!.reference as string)) as T;
+      if (cmd === "remove_image")
+        return removeImage(p.id, args!.image as string, args!.force as boolean) as T;
+      return pruneImages(p.id, args!.all as boolean) as T;
     }
     case "container_action":
     case "remove_container":

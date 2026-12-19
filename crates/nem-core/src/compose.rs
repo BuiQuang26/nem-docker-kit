@@ -60,6 +60,7 @@ mod tests {
             id: format!("{name:0>12}"),
             name: name.into(),
             image: "img".into(),
+            image_id: String::new(),
             state,
             status: String::new(),
             exit_code: None,

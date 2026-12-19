@@ -2,8 +2,8 @@
 
 use nem_core::{
     ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerStats, DiskUsage,
-    DockerEvent, HostStats, ImageSummary, LogLine, LogsQuery, ServerId, ServerInfo, ServerProfile,
-    group_by_compose,
+    DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
+    PullResult, ServerId, ServerInfo, ServerProfile, group_by_compose,
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
@@ -166,6 +166,48 @@ pub async fn container_stats(
 }
 
 #[tauri::command]
+pub async fn inspect_image(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    image: String,
+) -> Result<ImageDetail, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .inspect_image(&image)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn pull_image(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    reference: String,
+) -> Result<PullResult, CommandError> {
+    pull_image_impl(&state, &server_id, &reference).await
+}
+
+#[tauri::command]
+pub async fn remove_image(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    image: String,
+    force: bool,
+) -> Result<ImagesRemoved, CommandError> {
+    remove_image_impl(&state, &server_id, &image, force).await
+}
+
+#[tauri::command]
+pub async fn prune_images(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    all: bool,
+) -> Result<ImagesRemoved, CommandError> {
+    prune_images_impl(&state, &server_id, all).await
+}
+
+#[tauri::command]
 pub async fn connect_server(
     state: State<'_, AppState>,
     server_id: ServerId,
@@ -317,9 +359,51 @@ async fn list_images_impl(
     id: &ServerId,
 ) -> Result<Vec<ImageSummary>, CommandError> {
     state.profile(id)?;
-    let mut images = state.backend(id).await?.list_images().await?;
+    let backend = state.backend(id).await?;
+    let mut images = backend.list_images().await?;
+    // `/images/json` does not count containers (always -1): count them
+    // from the container list, which names each one's image id.
+    if images.iter().any(|i| i.containers.is_none()) {
+        let containers = backend.list_containers(true).await?;
+        for image in &mut images {
+            let n = containers.iter().filter(|c| c.image_id == image.id).count();
+            image.containers.get_or_insert(n as u32);
+        }
+    }
     images.sort_by_key(|i| std::cmp::Reverse(i.created));
     Ok(images)
+}
+
+async fn pull_image_impl(
+    state: &AppState,
+    id: &ServerId,
+    reference: &str,
+) -> Result<PullResult, CommandError> {
+    state.profile(id)?;
+    let reference = reference.trim();
+    tracing::info!(server = %id, reference, "pull image");
+    Ok(state.backend(id).await?.pull_image(reference).await?)
+}
+
+async fn remove_image_impl(
+    state: &AppState,
+    id: &ServerId,
+    image: &str,
+    force: bool,
+) -> Result<ImagesRemoved, CommandError> {
+    state.profile(id)?;
+    tracing::info!(server = %id, image, force, "remove image");
+    Ok(state.backend(id).await?.remove_image(image, force).await?)
+}
+
+async fn prune_images_impl(
+    state: &AppState,
+    id: &ServerId,
+    all: bool,
+) -> Result<ImagesRemoved, CommandError> {
+    state.profile(id)?;
+    tracing::info!(server = %id, all, "prune images");
+    Ok(state.backend(id).await?.prune_images(all).await?)
 }
 
 async fn disk_usage_impl(state: &AppState, id: &ServerId) -> Result<DiskUsage, CommandError> {
@@ -452,6 +536,42 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "docker");
+    }
+
+    #[tokio::test]
+    async fn image_commands_on_a_demo_server() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        let images = list_images_impl(&state, &id).await.unwrap();
+        assert!(images.iter().all(|i| i.containers.is_some()));
+        assert!(
+            images.windows(2).all(|w| w[0].created >= w[1].created),
+            "newest first"
+        );
+
+        let err = remove_image_impl(&state, &id, "nginx:1.27", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerConflict");
+        let err = remove_image_impl(&state, &id, "../containers/x", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "docker");
+        let err = pull_image_impl(&state, &id, "nginx:nope")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerNotFound");
+        let pulled = pull_image_impl(&state, &id, " traefik:v3.2 ")
+            .await
+            .unwrap();
+        assert_eq!(pulled.reference, "traefik:v3.2");
+
+        let pruned = prune_images_impl(&state, &id, false).await.unwrap();
+        assert_eq!(pruned.deleted.len(), 5);
+        let after = list_images_impl(&state, &id).await.unwrap();
+        assert_eq!(after.len(), images.len() + 1 - 5);
+        let overview = server_overview_impl(&state, &id).await.unwrap();
+        assert_eq!(overview.info.unwrap().images as usize, after.len());
     }
 
     #[tokio::test]
@@ -713,6 +833,53 @@ mod tests {
             .unwrap_err()
             .into();
         assert_eq!(err.code, "dockerNotFound");
+    }
+
+    /// Image calls over HTTP-over-SSH against the test host: inspect,
+    /// pull (needs the test host to reach Docker Hub), remove, prune of
+    /// dangling images only, so the seeded images stay.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh) and internet"]
+    async fn image_calls_against_local_test_server() {
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+
+        let images = list_images_impl(&state, &id).await.unwrap();
+        let used = images
+            .iter()
+            .find(|i| i.containers.unwrap_or(0) > 0)
+            .expect("seeded containers use an image");
+        let backend = state.backend(&id).await.unwrap();
+        let d = backend.inspect_image(&used.id).await.unwrap();
+        assert_eq!(d.id, used.id);
+        assert!(!d.history.is_empty() && d.layer_count > 0);
+        assert!(d.platform.starts_with("linux/"));
+
+        let pulled = pull_image_impl(&state, &id, "busybox:1.36").await.unwrap();
+        assert!(pulled.status.starts_with("Status:"), "{pulled:?}");
+        let again = pull_image_impl(&state, &id, "busybox:1.36").await.unwrap();
+        assert!(again.up_to_date);
+        let err = pull_image_impl(&state, &id, "busybox:does-not-exist-nem")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerNotFound", "{}", err.message);
+
+        let removed = remove_image_impl(&state, &id, "busybox:1.36", false)
+            .await
+            .unwrap();
+        assert!(removed.untagged.iter().any(|t| t == "busybox:1.36"));
+        let err = remove_image_impl(&state, &id, "busybox:1.36", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerNotFound");
+
+        prune_images_impl(&state, &id, false).await.unwrap();
+        let after = list_images_impl(&state, &id).await.unwrap();
+        assert!(after.iter().any(|i| i.id == used.id));
     }
 
     /// The Add server flow against the test host: probe → save → refused

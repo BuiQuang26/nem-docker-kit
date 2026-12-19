@@ -7,11 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nem_core::{
     ComposeRef, ContainerAction, ContainerDetail, ContainerState, ContainerStats, ContainerSummary,
-    DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageSummary, LogLine, LogStream,
-    LogsQuery, NetworkAttachment, PortMapping, ServerInfo, StatsSnapshot,
+    DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageDetail, ImageLayer, ImageSummary,
+    ImagesRemoved, LogLine, LogStream, LogsQuery, NetworkAttachment, PortMapping, PullResult,
+    ServerInfo, StatsSnapshot,
 };
 
-use crate::{DockerApi, DockerError, MAX_LOG_LINES, check_container_ref};
+use crate::{DockerApi, DockerError, MAX_LOG_LINES, check_container_ref, check_image_ref};
 
 const MB: u64 = 1024 * 1024;
 const GB: u64 = 1024 * MB;
@@ -23,7 +24,7 @@ pub struct MockDocker {
     info: ServerInfo,
     /// Shared by clones: a demo server keeps its state across reconnects.
     containers: Arc<Mutex<Vec<ContainerSummary>>>,
-    images: Vec<ImageSummary>,
+    images: Arc<Mutex<Vec<ImageSummary>>>,
     disk: DiskUsage,
     events: Vec<DockerEvent>,
     host: HostStats,
@@ -36,7 +37,7 @@ impl MockDocker {
             .map(|c| c.image.clone())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
-            .map(|tag| image(&tag, 120 * MB, 1))
+            .map(|tag| image(&tag, 120 * MB))
             .collect();
         Self {
             host: HostStats {
@@ -47,7 +48,7 @@ impl MockDocker {
             },
             info,
             containers: Arc::new(Mutex::new(containers)),
-            images,
+            images: Arc::new(Mutex::new(images)),
             disk: DiskUsage::default(),
             events: Vec::new(),
         }
@@ -79,6 +80,7 @@ impl MockDocker {
                 id: fake_id(name),
                 name: name.to_owned(),
                 image: image.to_owned(),
+                image_id: image_id(image),
                 state,
                 status: status.to_owned(),
                 exit_code: nem_core::container::exit_code_from_status(status),
@@ -191,26 +193,28 @@ impl MockDocker {
         };
 
         let mut images = vec![
-            image("ghcr.io/nem/shop-api:1.8.2", 412 * MB, 2),
-            image("ghcr.io/nem/shop-api:1.8.1", 409 * MB, 0),
-            image("redis:7.4-alpine", 41 * MB, 1),
-            image("nginx:1.27", 192 * MB, 1),
-            image("prom/prometheus:v2.54", 285 * MB, 1),
-            image("grafana/grafana:11.2", 468 * MB, 1),
-            image("restic/restic:0.17", 38 * MB, 1),
-            image("postgres:16", 431 * MB, 0),
-            image("node:20-alpine", 135 * MB, 0),
-            image("traefik:v3.1", 172 * MB, 0),
-            image("n8nio/n8n:1.62", 1_210 * MB, 0),
-            image("alpine:3.20", 8 * MB, 0),
-            image("busybox:1.36", 4 * MB, 0),
+            image("ghcr.io/nem/shop-api:1.8.2", 412 * MB),
+            image("ghcr.io/nem/shop-api:1.8.1", 409 * MB),
+            image("redis:7.4-alpine", 41 * MB),
+            image("nginx:1.27", 192 * MB),
+            image("prom/prometheus:v2.54", 285 * MB),
+            image("grafana/grafana:11.2", 468 * MB),
+            image("restic/restic:0.17", 38 * MB),
+            image("postgres:16", 431 * MB),
+            image("node:20-alpine", 135 * MB),
+            image("traefik:v3.1", 172 * MB),
+            image("n8nio/n8n:1.62", 1_210 * MB),
+            image("alpine:3.20", 8 * MB),
+            image("busybox:1.36", 4 * MB),
         ];
+        // Two tags on one image, like `latest` next to a version.
+        images[11].tags.push("alpine:latest".into());
         for i in 0..5 {
-            images.push(image(&format!("<none>:<none>#{i}"), (300 + 40 * i) * MB, 0));
+            images.push(image(&format!("<none>:<none>#{i}"), (300 + 40 * i) * MB));
         }
 
         let mut host = Self::new(info, containers);
-        host.images = images;
+        *host.image_list() = images;
         host.disk = DiskUsage {
             images: DiskPart {
                 count: 18,
@@ -274,6 +278,7 @@ impl MockDocker {
             id: fake_id(prefix),
             name: format!("{prefix}-app-1"),
             image: "nginx:1.27".into(),
+            image_id: image_id("nginx:1.27"),
             state: ContainerState::Running,
             status: "Up 2 days".into(),
             exit_code: None,
@@ -316,6 +321,38 @@ impl MockDocker {
         self.containers.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn image_list(&self) -> std::sync::MutexGuard<'_, Vec<ImageSummary>> {
+        self.images.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The image a tag, an id or an id prefix names, like the Docker CLI.
+    fn find_image(&self, reference: &str) -> Result<ImageSummary, DockerError> {
+        check_image_ref(reference)?;
+        let short = reference.strip_prefix("sha256:").unwrap_or(reference);
+        let tag = nem_core::with_default_tag(reference);
+        self.image_list()
+            .iter()
+            .find(|i| {
+                i.tags.iter().any(|t| *t == tag || t == reference)
+                    || i.id == reference
+                    || (short.len() >= 4 && i.id["sha256:".len()..].starts_with(short))
+            })
+            .cloned()
+            .ok_or_else(|| DockerError::Api {
+                status: 404,
+                message: format!("No such image: {reference}"),
+            })
+    }
+
+    /// Containers created from image `id`.
+    fn users_of(&self, id: &str) -> Vec<ContainerSummary> {
+        self.list()
+            .iter()
+            .filter(|c| c.image_id == id)
+            .cloned()
+            .collect()
+    }
+
     /// The container named or id-prefixed by `id`, like the Docker CLI.
     fn find(&self, id: &str) -> Result<ContainerSummary, DockerError> {
         check_container_ref(id)?;
@@ -340,6 +377,7 @@ impl DockerApi for MockDocker {
         Ok(ServerInfo {
             containers_total: list.len() as u32,
             containers_running: list.iter().filter(|c| c.state.is_running()).count() as u32,
+            images: self.image_list().len() as u32,
             ..self.info.clone()
         })
     }
@@ -354,7 +392,14 @@ impl DockerApi for MockDocker {
     }
 
     async fn list_images(&self) -> Result<Vec<ImageSummary>, DockerError> {
-        Ok(self.images.clone())
+        let images = self.image_list().clone();
+        Ok(images
+            .into_iter()
+            .map(|i| ImageSummary {
+                containers: Some(self.users_of(&i.id).len() as u32),
+                ..i
+            })
+            .collect())
     }
 
     async fn disk_usage(&self) -> Result<DiskUsage, DockerError> {
@@ -562,6 +607,123 @@ impl DockerApi for MockDocker {
             pids: Some(12),
         })
     }
+
+    async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {
+        let i = self.find_image(reference)?;
+        Ok(sample_detail(&i))
+    }
+
+    async fn pull_image(&self, reference: &str) -> Result<PullResult, DockerError> {
+        check_image_ref(reference)?;
+        let reference = nem_core::with_default_tag(reference);
+        // A registry is slow; long enough to see the "pulling" state.
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        if reference.ends_with(":nope") || reference.contains("does-not-exist") {
+            return Err(DockerError::Api {
+                status: 404,
+                message: format!("manifest for {reference} not found: manifest unknown"),
+            });
+        }
+        if self.find_image(&reference).is_ok() {
+            return Ok(PullResult {
+                status: format!("Status: Image is up to date for {reference}"),
+                reference,
+                up_to_date: true,
+            });
+        }
+        let size = (20 + fake_id(&reference).as_bytes()[0] as u64 % 200) * MB;
+        let mut pulled = image(&reference, size);
+        pulled.created = now() - 3 * DAY;
+        // The tag moves to the new image; the old one is left dangling.
+        let mut images = self.image_list();
+        images.insert(0, pulled);
+        Ok(PullResult {
+            status: format!("Status: Downloaded newer image for {reference}"),
+            reference,
+            up_to_date: false,
+        })
+    }
+
+    async fn remove_image(
+        &self,
+        reference: &str,
+        force: bool,
+    ) -> Result<ImagesRemoved, DockerError> {
+        let target = self.find_image(reference)?;
+        let tag = nem_core::with_default_tag(reference);
+        let by_tag = target.tags.contains(&tag);
+        let mut images = self.image_list();
+
+        // A tag of an image with other tags: only that tag goes.
+        if by_tag && target.tags.len() > 1 && !force {
+            if let Some(i) = images.iter_mut().find(|i| i.id == target.id) {
+                i.tags.retain(|t| *t != tag);
+            }
+            return Ok(ImagesRemoved {
+                untagged: vec![tag],
+                ..Default::default()
+            });
+        }
+
+        let users = self.users_of(&target.id);
+        let short_id = target
+            .id
+            .trim_start_matches("sha256:")
+            .get(..12)
+            .unwrap_or("");
+        // The daemon counts restarting and paused containers as running too.
+        let busy = |c: &&ContainerSummary| {
+            matches!(
+                c.state,
+                ContainerState::Running | ContainerState::Restarting | ContainerState::Paused
+            )
+        };
+        if let Some(running) = users.iter().find(busy) {
+            return Err(DockerError::Api {
+                status: 409,
+                message: format!(
+                    "conflict: unable to delete {reference} (cannot be forced) - image is being used by running container {}",
+                    running.short_id()
+                ),
+            });
+        }
+        if let Some(stopped) = users.first().filter(|_| !force) {
+            return Err(DockerError::Api {
+                status: 409,
+                message: format!(
+                    "conflict: unable to remove repository reference \"{reference}\" (must force) - container {} is using its referenced image {short_id}",
+                    stopped.short_id()
+                ),
+            });
+        }
+        images.retain(|i| i.id != target.id);
+        Ok(ImagesRemoved {
+            untagged: target
+                .tags
+                .into_iter()
+                .filter(|t| !t.starts_with("<none>"))
+                .collect(),
+            deleted: vec![target.id],
+            space_reclaimed: 0,
+        })
+    }
+
+    async fn prune_images(&self, all: bool) -> Result<ImagesRemoved, DockerError> {
+        let used: std::collections::HashSet<String> =
+            self.list().iter().map(|c| c.image_id.clone()).collect();
+        let mut out = ImagesRemoved::default();
+        self.image_list().retain(|i| {
+            let unused = !used.contains(&i.id) && (all || i.is_dangling());
+            if unused {
+                out.untagged
+                    .extend(i.tags.iter().filter(|t| !t.starts_with("<none>")).cloned());
+                out.deleted.push(i.id.clone());
+                out.space_reclaimed += i.size;
+            }
+            !unused
+        });
+        Ok(out)
+    }
 }
 
 /// A plausible web-app log line for second `t`.
@@ -621,18 +783,129 @@ fn rfc3339_utc(t: i64) -> String {
 }
 
 /// A sample image. Names like `<none>:<none>#2` stand for dangling images.
-fn image(tag: &str, size: u64, containers: u32) -> ImageSummary {
+fn image(tag: &str, size: u64) -> ImageSummary {
     let dangling = tag.starts_with("<none>");
+    // Spread build dates over a few weeks so the list sorts visibly.
+    let age = DAY * (2 + i64::from(fake_id(tag).as_bytes()[1] % 40));
     ImageSummary {
-        id: format!("sha256:{}", fake_id(tag)),
+        id: image_id(tag),
         tags: if dangling {
             vec!["<none>:<none>".into()]
         } else {
             vec![tag.into()]
         },
         size,
-        created: now() - 7 * DAY,
-        containers: Some(containers),
+        created: now() - age,
+        containers: None,
+    }
+}
+
+/// Id of the sample image tagged `tag`.
+fn image_id(tag: &str) -> String {
+    format!("sha256:{}", fake_id(tag))
+}
+
+/// Inspect data for a sample image: its config is guessed from the name.
+fn sample_detail(i: &ImageSummary) -> ImageDetail {
+    let tag = i.tags.first().filter(|t| !t.starts_with("<none>"));
+    let repo = tag
+        .map(|t| t.rsplit_once(':').map_or(t.as_str(), |(r, _)| r))
+        .unwrap_or("");
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let (entrypoint, cmd, ports): (&[&str], &[&str], &[&str]) = match name {
+        "nginx" => (
+            &["/docker-entrypoint.sh"],
+            &["nginx", "-g", "daemon off;"],
+            &["80/tcp"],
+        ),
+        "redis" => (&["docker-entrypoint.sh"], &["redis-server"], &["6379/tcp"]),
+        "postgres" => (&["docker-entrypoint.sh"], &["postgres"], &["5432/tcp"]),
+        "prometheus" => (
+            &["/bin/prometheus"],
+            &["--config.file=/etc/prometheus/prometheus.yml"],
+            &["9090/tcp"],
+        ),
+        "grafana" => (&["/run.sh"], &[], &["3000/tcp"]),
+        "shop-api" => (&[], &["node", "dist/server.js"], &["80/tcp"]),
+        _ => (&[], &["/bin/sh"], &[]),
+    };
+    let strs = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let base = (i.size as f64 * 0.55) as u64;
+    let deps = (i.size as f64 * 0.35) as u64;
+    let app = i.size - base - deps;
+    let step = |ago: i64, by: &str, size: u64| ImageLayer {
+        created: i.created - ago,
+        created_by: by.to_owned(),
+        size,
+        comment: (size > 0).then(|| "buildkit.dockerfile.v0".to_owned()),
+    };
+    let history = vec![
+        step(0, &format!("CMD {:?}", cmd), 0),
+        step(0, &format!("ENTRYPOINT {:?}", entrypoint), 0),
+        step(0, "EXPOSE map[80/tcp:{}]", 0),
+        step(10, "COPY . /app # buildkit", app),
+        step(
+            60,
+            "RUN /bin/sh -c apt-get update && apt-get install -y --no-install-recommends ca-certificates curl # buildkit",
+            deps,
+        ),
+        step(
+            120,
+            "ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            0,
+        ),
+        step(9 * DAY, "ADD file:5d7b2a in /", base),
+    ];
+    let mut labels = BTreeMap::new();
+    if name == "shop-api" {
+        labels.insert(
+            "org.opencontainers.image.source".to_owned(),
+            "https://github.com/nem/shop-api".to_owned(),
+        );
+    }
+    labels.insert(
+        "org.opencontainers.image.created".to_owned(),
+        rfc3339_utc(i.created),
+    );
+    ImageDetail {
+        id: i.id.clone(),
+        tags: i
+            .tags
+            .iter()
+            .filter(|t| !t.starts_with("<none>"))
+            .cloned()
+            .collect(),
+        digests: tag
+            .map(|_| vec![format!("{repo}@sha256:{}", fake_id(repo))])
+            .unwrap_or_default(),
+        created: i.created,
+        size: i.size,
+        platform: "linux/amd64".into(),
+        author: None,
+        entrypoint: strs(entrypoint),
+        cmd: strs(cmd),
+        working_dir: (name == "shop-api").then(|| "/app".to_owned()),
+        user: (name == "shop-api").then(|| "node".to_owned()),
+        env: vec![
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into(),
+            format!(
+                "{}_VERSION=1.0",
+                name.to_ascii_uppercase().replace('-', "_")
+            ),
+        ],
+        exposed_ports: strs(ports),
+        volumes: if name == "postgres" {
+            vec!["/var/lib/postgresql/data".into()]
+        } else {
+            vec![]
+        },
+        labels,
+        layer_count: 3,
+        history,
+        raw: format!(
+            "{{\n  \"Id\": \"{}\",\n  \"RepoTags\": {:?},\n  \"Size\": {},\n  \"Note\": \"sample data\"\n}}",
+            i.id, i.tags, i.size
+        ),
     }
 }
 
@@ -689,6 +962,50 @@ mod tests {
         );
         d.remove_container("t-app-1", false, false).await.unwrap();
         assert_eq!(d.container_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn image_calls_change_the_sample_state() {
+        let d = MockDocker::sample_api_host();
+        let count = |d: &MockDocker| d.image_list().len();
+        let before = count(&d);
+        let images = d.list_images().await.unwrap();
+        let api = images
+            .iter()
+            .find(|i| i.tags[0] == "ghcr.io/nem/shop-api:1.8.2")
+            .unwrap();
+        assert_eq!(api.containers, Some(2));
+
+        let detail = d.inspect_image("nginx:1.27").await.unwrap();
+        assert_eq!(detail.exposed_ports, ["80/tcp"]);
+        assert_eq!(
+            d.inspect_image(&detail.id[7..19]).await.unwrap().id,
+            detail.id
+        );
+
+        // In use by a running container: refused even with force.
+        let err = d.remove_image("nginx:1.27", true).await.unwrap_err();
+        assert!(matches!(err, DockerError::Api { status: 409, .. }));
+        // Used by a stopped container: needs force.
+        assert!(d.remove_image("restic/restic:0.17", false).await.is_err());
+        d.remove_image("restic/restic:0.17", true).await.unwrap();
+        // One of two tags: untag only.
+        let r = d.remove_image("alpine:latest", false).await.unwrap();
+        assert_eq!((r.untagged.len(), r.deleted.len()), (1, 0));
+        assert_eq!(count(&d), before - 1);
+
+        let pulled = d.pull_image("nginx").await.unwrap();
+        assert_eq!(pulled.reference, "nginx:latest");
+        assert!(!pulled.up_to_date);
+        assert!(d.pull_image("nginx:latest").await.unwrap().up_to_date);
+        assert!(d.pull_image("nginx:nope").await.is_err());
+
+        let pruned = d.prune_images(false).await.unwrap();
+        assert_eq!(pruned.deleted.len(), 5, "the dangling ones");
+        let all = d.prune_images(true).await.unwrap();
+        assert!(all.untagged.contains(&"postgres:16".to_owned()));
+        let left = d.list_images().await.unwrap();
+        assert!(left.iter().all(|i| i.containers.unwrap() > 0));
     }
 
     #[tokio::test]

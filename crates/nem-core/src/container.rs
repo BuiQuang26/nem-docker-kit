@@ -83,6 +83,9 @@ pub struct ContainerSummary {
     pub id: String,
     pub name: String,
     pub image: String,
+    /// Id (`sha256:…`) of the image the container runs.
+    #[serde(default)]
+    pub image_id: String,
     pub state: ContainerState,
     /// Docker's human status text, e.g. "Up 3 days" (English, from the daemon).
     pub status: String,

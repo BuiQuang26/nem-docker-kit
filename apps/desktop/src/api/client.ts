@@ -10,10 +10,13 @@ import type {
   DiskUsage,
   DockerEvent,
   HostStats,
+  ImageDetail,
   ImageSummary,
+  ImagesRemoved,
   LogLine,
   LogsQuery,
   ProbeReport,
+  PullResult,
   SecretStatus,
   ServerId,
   ServerInput,
@@ -50,6 +53,14 @@ export const api = {
     call<LogLine[]>("container_logs", { serverId, containerId, query }),
   containerStats: (serverId: ServerId, containerId: string) =>
     call<ContainerStats>("container_stats", { serverId, containerId }),
+  inspectImage: (serverId: ServerId, image: string) =>
+    call<ImageDetail>("inspect_image", { serverId, image }),
+  pullImage: (serverId: ServerId, reference: string) =>
+    call<PullResult>("pull_image", { serverId, reference }),
+  removeImage: (serverId: ServerId, image: string, force: boolean) =>
+    call<ImagesRemoved>("remove_image", { serverId, image, force }),
+  pruneImages: (serverId: ServerId, all: boolean) =>
+    call<ImagesRemoved>("prune_images", { serverId, all }),
   connectServer: (serverId: ServerId) => call<ServerOverview>("connect_server", { serverId }),
   disconnectServer: (serverId: ServerId) => call<void>("disconnect_server", { serverId }),
   testConnection: (input: ServerInput) => call<ProbeReport>("test_connection", { input }),
