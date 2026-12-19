@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { ServerOverview } from "../api/types";
+import { Icon } from "./Icon";
 import { ConnectionPill } from "./Status";
 
 interface Props {
@@ -29,26 +30,54 @@ export function ServerHeader({ overview, onDisconnect, disconnecting, onEdit }: 
         </div>
         <div className="sub mono">{parts.join(" · ")}</div>
       </div>
-      <div className="actions">
-        {!overview.builtin && (
-          <button className="btn" type="button" onClick={onEdit}>
-            {t("server.edit")}
-          </button>
-        )}
+      <div className="actions header-actions">
+        <IconButton
+          label={overview.builtin ? t("server.editBuiltin") : t("server.edit")}
+          icon="edit"
+          onClick={onEdit}
+          disabled={overview.builtin}
+        />
         {connection.state === "connected" && (
           <>
-          <button className="btn" type="button" onClick={onDisconnect} disabled={disconnecting}>
-            {t("server.disconnect")}
-          </button>
-          <button className="btn" type="button">
-            {t("server.terminal")}
-          </button>
-          <button className="btn btn-primary" type="button">
-            {t("server.run")}
-          </button>
+            <IconButton
+              label={t("server.disconnect")}
+              icon="power"
+              onClick={onDisconnect}
+              disabled={disconnecting}
+            />
+            <IconButton label={t("server.terminal")} icon="terminal" />
+            <button className="btn btn-sm btn-primary" type="button">
+              <Icon name="play" size={12} />
+              {t("server.run")}
+            </button>
           </>
         )}
       </div>
     </header>
+  );
+}
+
+function IconButton({
+  label,
+  icon,
+  onClick,
+  disabled,
+}: {
+  label: string;
+  icon: "edit" | "power" | "terminal";
+  onClick?: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      className="btn btn-sm btn-square"
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      disabled={disabled}
+    >
+      <Icon name={icon} size={15} />
+    </button>
   );
 }

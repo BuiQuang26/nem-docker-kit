@@ -38,6 +38,7 @@
     "failedTitle": "Không kết nối được",
     "retry": "Thử lại",
     "edit": "Sửa",
+    "editBuiltin": "Server mẫu: không sửa được",
     "trustAndConnect": "Tin cậy & kết nối",
     "keyUnknownTitle": "Cần xác nhận host key",
     "keyUnknownBody": "Server chưa có host key được tin cậy. Đối chiếu fingerprint với quản trị server trước khi tin cậy:",

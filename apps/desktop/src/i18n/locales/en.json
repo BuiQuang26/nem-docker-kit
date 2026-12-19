@@ -38,6 +38,7 @@
     "failedTitle": "Could not connect",
     "retry": "Retry",
     "edit": "Edit",
+    "editBuiltin": "Sample server: cannot be edited",
     "trustAndConnect": "Trust & connect",
     "keyUnknownTitle": "Confirm the host key",
     "keyUnknownBody": "This server has no trusted host key yet. Compare the fingerprint with the server's administrator before trusting it:",

@@ -364,6 +364,25 @@ select {
   gap: 8px;
   flex-wrap: wrap;
 }
+.header-actions {
+  gap: 6px;
+  align-items: center;
+}
+.btn.btn-square {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+  color: var(--text-muted);
+}
+.btn.btn-square:hover {
+  color: var(--text);
+}
+.btn-sm.btn-primary {
+  gap: 6px;
+}
+.header-actions svg {
+  flex-shrink: 0;
+}
 
 .tabs {
   display: flex;
