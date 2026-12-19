@@ -59,7 +59,15 @@ export function ContainersView({ serverId, production, groups, onOpen, onOpenSta
   const [filter, setFilter] = useState<Filter>("all");
   const [grouped, setGrouped] = useState(true);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const actions = useContainerActions(serverId, production);
+  const actions = useContainerActions(serverId, production, (verb, failed) => {
+    if (verb === "remove") {
+      const failedNames = new Set(failed.map((f) => f.name));
+      setPicked((prev) => new Set([...prev].filter((id) => {
+        const c = all.find((x) => x.id === id);
+        return c != null && failedNames.has(c.name);
+      })));
+    }
+  });
 
   const all = useMemo(() => groups.flatMap((g) => g.containers), [groups]);
   const counts = useMemo(
@@ -83,7 +91,6 @@ export function ContainersView({ serverId, production, groups, onOpen, onOpenSta
     });
   const runBulk = (verb: Verb) => {
     actions.request(verb, selected);
-    if (verb === "remove") setPicked(new Set());
   };
 
   const shown: ContainerGroup[] = grouped
@@ -215,7 +222,7 @@ function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen, 
         <table className="t">
           <thead>
             <tr>
-              <th scope="col" style={{ width: "40px" }}>
+              <th scope="col" style={{ width: "36px" }}>
                 <input
                   type="checkbox"
                   aria-label={t("containers.selectAllIn", { group: title })}
@@ -226,14 +233,14 @@ function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen, 
                   onChange={(e) => onToggle(ids, e.target.checked)}
                 />
               </th>
-              <th scope="col" style={{ width: "22%" }}>{t("containers.cols.name")}</th>
-              <th scope="col" style={{ width: "14%" }}>{t("containers.cols.status")}</th>
-              <th scope="col" style={{ width: "19%" }}>{t("containers.cols.image")}</th>
-              <th scope="col" style={{ width: "11%" }}>{t("containers.cols.ports")}</th>
-              <th scope="col" style={{ width: "9%" }}>{t("containers.cols.cpu")}</th>
-              <th scope="col" style={{ width: "10%" }}>{t("containers.cols.ram")}</th>
-              <th scope="col" style={{ width: "10%" }}>{t("containers.cols.created")}</th>
-              <th scope="col" style={{ width: "60px" }}>
+              <th scope="col" style={{ width: "20%" }}>{t("containers.cols.name")}</th>
+              <th scope="col" style={{ width: "108px" }}>{t("containers.cols.status")}</th>
+              <th scope="col">{t("containers.cols.image")}</th>
+              <th scope="col" style={{ width: "86px" }}>{t("containers.cols.ports")}</th>
+              <th scope="col" style={{ width: "62px" }}>{t("containers.cols.cpu")}</th>
+              <th scope="col" style={{ width: "74px" }}>{t("containers.cols.ram")}</th>
+              <th scope="col" style={{ width: "92px" }}>{t("containers.cols.created")}</th>
+              <th scope="col" style={{ width: "40px" }}>
                 <span className="sr-only">{t("containers.cols.actions")}</span>
               </th>
             </tr>
@@ -264,7 +271,7 @@ function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen, 
                 <td className="mono" style={{ color: "var(--text-2)" }} title={c.image}>
                   {c.image}
                 </td>
-                <td className="mono">
+                <td className="mono" title={c.ports.length ? c.ports.map(formatPort).join(", ") : undefined}>
                   {c.ports.length ? c.ports.map(formatPort).join(", ") : <span className="faint">—</span>}
                 </td>
                 <td className={`num${c.stats && c.stats.cpuPercent >= HOT_CPU ? " hot" : ""}`}>

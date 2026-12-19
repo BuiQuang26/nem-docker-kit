@@ -13,6 +13,7 @@ import type {
 } from "../api/types";
 import { byService, diffStats, lineDiff, shortPath, summarize, withContext } from "../lib/compose";
 import { formatRelative } from "../lib/format";
+import { onTabListKeyDown } from "../lib/tablist";
 import { COMPOSE_ACTIONS, runKey, useComposeActions } from "./ComposeActions";
 import { HealthPill, type Stack } from "./ComposeView";
 import { ContainerStateBadge } from "./Status";
@@ -40,11 +41,12 @@ interface Props {
   serverName: string;
   production: boolean;
   stack: Stack;
+  onOpenOverview: () => void;
   onBack: () => void;
   onOpenContainer: (id: string) => void;
 }
 
-export function ComposeDetailView({ serverId, serverName, production, stack, onBack, onOpenContainer }: Props) {
+export function ComposeDetailView({ serverId, serverName, production, stack, onOpenOverview, onBack, onOpenContainer }: Props) {
   const { t } = useTranslation();
   const summary = summarize(stack.containers);
   const project = stack.project;
@@ -54,9 +56,10 @@ export function ComposeDetailView({ serverId, serverName, production, stack, onB
   return (
     <div className="detail">
       <nav className="crumbs" aria-label={t("detail.breadcrumb")}>
-        <button type="button" className="link" onClick={onBack}>
+        <button type="button" className="link" onClick={onOpenOverview}>
           {serverName}
         </button>
+        {production && <span className="tag-prod">{t("server.production")}</span>}
         <span aria-hidden="true">/</span>
         <button type="button" className="link" onClick={onBack}>
           {t("tabs.compose")}
@@ -138,28 +141,30 @@ function ServicesPanel({
     <aside className="compose-services" aria-label={t("composeDetail.services")}>
       <h2 className="side-title">{t("composeDetail.services")}</h2>
       {services.length === 0 && <p className="faint small">{t("composeDetail.noContainers")}</p>}
-      {services.map(([svc, cs]) => {
-        const first = cs[0];
-        const bad = cs.some((c) => failing.includes(c.id));
-        return (
-          <button
-            key={svc}
-            type="button"
-            className={`svc-card${bad ? " svc-card-bad" : ""}`}
-            onClick={() => onOpenContainer(first.id)}
-            title={cs.map((c) => c.name).join("\n")}
-          >
-            <span className="svc-card-head">
-              <span className="svc-name">{svc}</span>
-              <ContainerStateBadge state={first.state} exitCode={first.exitCode} />
-            </span>
-            <span className="mono faint small">
-              {first.image}
-              {cs.length > 1 && ` · ${t("composeDetail.replicas", { count: cs.length })}`}
-            </span>
-          </button>
-        );
-      })}
+      <div className="svc-cards">
+        {services.map(([svc, cs]) => {
+          const first = cs[0];
+          const bad = cs.some((c) => failing.includes(c.id));
+          return (
+            <button
+              key={svc}
+              type="button"
+              className={`svc-card${bad ? " svc-card-bad" : ""}`}
+              onClick={() => onOpenContainer(first.id)}
+              title={cs.map((c) => c.name).join("\n")}
+            >
+              <span className="svc-card-head">
+                <span className="svc-name">{svc}</span>
+                <ContainerStateBadge state={first.state} exitCode={first.exitCode} />
+              </span>
+              <span className="mono faint small">
+                {first.image}
+                {cs.length > 1 && ` · ${t("composeDetail.replicas", { count: cs.length })}`}
+              </span>
+            </button>
+          );
+        })}
+      </div>
       <p className="side-note">{t("composeDetail.backupNote")}</p>
     </aside>
   );
@@ -343,13 +348,29 @@ function FilesEditor({
   return (
     <section className="editor-card" aria-label={t("composeDetail.editorLabel", { file: name(current) })}>
       <div className="editor-bar">
-        <div className="editor-tabs" role="tablist">
+        <div
+          className="editor-tabs"
+          role="tablist"
+          onKeyDown={(e) =>
+            onTabListKeyDown(
+              e,
+              list.map((f) => f.path),
+              current.path,
+              (path) => {
+                setActive(path);
+                setShowDiff(false);
+                save.reset();
+              },
+            )
+          }
+        >
           {list.map((f) => (
             <button
               key={f.path}
               type="button"
               role="tab"
               aria-selected={f.path === current.path}
+              tabIndex={f.path === current.path ? 0 : -1}
               className="editor-tab mono"
               onClick={() => {
                 setActive(f.path);

@@ -195,6 +195,14 @@ export function App() {
     ? { containers: info.containersTotal, images: info.images, volumes: volumes.data?.length, networks: networks.data?.length, compose: stacks }
     : {};
   const groupNames = [...new Set((servers.data ?? []).map((s) => s.profile.group))];
+  const inDetail =
+    connected &&
+    overview.data != null &&
+    ((tab === "containers" && openContainer != null) ||
+      (tab === "images" && openImage != null) ||
+      (tab === "volumes" && openVolume != null) ||
+      (tab === "networks" && openNetwork != null) ||
+      (tab === "compose" && openStack != null && stackList.some((s) => s.name === openStack)));
 
   return (
     <div className="shell">
@@ -205,7 +213,7 @@ export function App() {
         onAdd={() => setDialog({ mode: "add" })}
       />
       <main className="main">
-        {header && (
+        {header && !inDetail && (
           <ServerHeader
             overview={header}
             onDisconnect={() => disconnect.mutate(header.profile.id)}
@@ -213,7 +221,7 @@ export function App() {
             onEdit={() => setDialog({ mode: "edit", profile: header.profile })}
           />
         )}
-        {overview.data && connected && (
+        {overview.data && connected && !inDetail && (
           <ResourceTabs active={tab} onChange={setTab} counts={counts} />
         )}
         <div className="main-scroll">
@@ -259,6 +267,7 @@ export function App() {
                 production={overview.data.profile.production}
                 imageId={openImage}
                 containers={groups.data?.flatMap((g) => g.containers)}
+                onOpenOverview={() => setTab("overview")}
                 onBack={() => setOpenImage(null)}
                 onOpenContainer={showContainer}
               />
@@ -280,6 +289,7 @@ export function App() {
                 production={overview.data.profile.production}
                 name={openVolume}
                 containers={groups.data?.flatMap((g) => g.containers)}
+                onOpenOverview={() => setTab("overview")}
                 onBack={() => setOpenVolume(null)}
                 onOpenContainer={showContainer}
               />
@@ -301,6 +311,7 @@ export function App() {
                 production={overview.data.profile.production}
                 network={openNetwork}
                 containers={groups.data?.flatMap((g) => g.containers)}
+                onOpenOverview={() => setTab("overview")}
                 onBack={() => setOpenNetwork(null)}
                 onOpenContainer={showContainer}
               />
@@ -325,6 +336,7 @@ export function App() {
                 serverName={overview.data.profile.name}
                 production={overview.data.profile.production}
                 stack={stackList.find((s) => s.name === openStack)!}
+                onOpenOverview={() => setTab("overview")}
                 onBack={() => setOpenStack(null)}
                 onOpenContainer={showContainer}
               />
@@ -351,7 +363,9 @@ export function App() {
               serverName={overview.data.profile.name}
               production={overview.data.profile.production}
               containerId={openContainer}
+              onOpenOverview={() => setTab("overview")}
               onBack={() => setOpenContainer(null)}
+              onOpenStack={showStack}
               onOpenVolume={showVolume}
               onOpenNetwork={showNetwork}
             />
@@ -422,15 +436,32 @@ function OfflinePanel({
     );
   }
 
+  const reconnecting = !failed && (conn.state === "reconnecting" || conn.state === "connecting");
+
   return (
     <div className="empty">
-      <h2>{failed ? t("server.failedTitle") : t("server.offlineTitle")}</h2>
+      <h2>
+        {reconnecting && (
+          <>
+            <span className="spinner" aria-hidden="true" />{" "}
+          </>
+        )}
+        {failed
+          ? t("server.failedTitle")
+          : conn.state === "reconnecting"
+            ? t("server.reconnectingTitle", { name: overview.profile.name })
+            : conn.state === "connecting"
+              ? t("server.connectingTitle", { name: overview.profile.name })
+              : t("server.offlineTitle")}
+      </h2>
       {failed ? (
         <>
           {error != null && <p role="alert">{errorText(t, error)}</p>}
           {detail && <p className="mono faint">{detail}</p>}
         </>
-      ) : (
+      ) : conn.state === "reconnecting" ? (
+        <p>{t("server.reconnectingBody", { name: overview.profile.name })}</p>
+      ) : conn.state === "connecting" ? null : (
         <p>{t("server.offlineBody", { name: overview.profile.name })}</p>
       )}
       <p className="empty-actions">
@@ -439,8 +470,17 @@ function OfflinePanel({
             {t("server.editServer")}
           </button>
         )}
-        <button className="btn btn-primary" type="button" onClick={onConnect} disabled={connecting}>
-          {connecting ? t("server.connecting") : failed ? t("server.retry") : t("server.connect")}
+        <button
+          className="btn btn-primary"
+          type="button"
+          onClick={onConnect}
+          disabled={connecting || conn.state === "connecting"}
+        >
+          {connecting || conn.state === "connecting"
+            ? t("server.connecting")
+            : failed || conn.state === "reconnecting"
+              ? t("server.retry")
+              : t("server.connect")}
         </button>
       </p>
     </div>

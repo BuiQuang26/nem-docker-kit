@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { ServerId, ServerListItem } from "../api/types";
 import { LANGUAGES } from "../i18n";
 import { Icon } from "./Icon";
+import { Select } from "./Select";
 import { ConnectionDot } from "./Status";
 
 interface Props {
@@ -43,7 +44,12 @@ export function Sidebar({ servers, selectedId, onSelect, onAdd }: Props) {
         {t("app.name")}
       </div>
 
-      <button className="btn cmdk" type="button">
+      <button
+        className="btn cmdk"
+        type="button"
+        disabled
+        title={t("comingSoon.short")}
+      >
         <span>{t("sidebar.search")}</span>
         <span className="kbd">{navigator.userAgent.includes("Mac") ? "⌘K" : "Ctrl K"}</span>
       </button>
@@ -76,30 +82,29 @@ export function Sidebar({ servers, selectedId, onSelect, onAdd }: Props) {
       </button>
 
       <div className="sidebar-footer">
-        <button type="button" className="server-item">
-          {t("sidebar.portForwards")}
+        <button type="button" className="server-item" disabled title={t("comingSoon.short")}>
+          <span>{t("sidebar.portForwards")}</span>
+          <span className="soon">{t("comingSoon.badge")}</span>
         </button>
-        <button type="button" className="server-item">
-          {t("sidebar.audit")}
+        <button type="button" className="server-item" disabled title={t("comingSoon.short")}>
+          <span>{t("sidebar.audit")}</span>
+          <span className="soon">{t("comingSoon.badge")}</span>
         </button>
-        <button type="button" className="server-item">
-          {t("sidebar.settings")}
+        <button type="button" className="server-item" disabled title={t("comingSoon.short")}>
+          <span>{t("sidebar.settings")}</span>
+          <span className="soon">{t("comingSoon.badge")}</span>
         </button>
         <label className="sr-only" htmlFor="lang">
           {t("sidebar.language")}
         </label>
-        <select
+        <Select
           id="lang"
+          variant="sidebar"
           className="lang-select"
-          value={i18n.resolvedLanguage}
-          onChange={(e) => void i18n.changeLanguage(e.target.value)}
-        >
-          {LANGUAGES.map((l) => (
-            <option key={l.code} value={l.code}>
-              {l.label}
-            </option>
-          ))}
-        </select>
+          value={i18n.resolvedLanguage ?? "vi"}
+          options={LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+          onChange={(lng) => void i18n.changeLanguage(lng)}
+        />
       </div>
     </nav>
   );

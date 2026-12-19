@@ -1,10 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "../api/client";
 import type { CommandError, ContainerAction, ContainerState, ServerId } from "../api/types";
-import { Icon } from "./Icon";
+import { ModalDialog } from "./Modal";
+import { RowMenu } from "./RowMenu";
 
 export type Verb = ContainerAction | "remove";
 
@@ -147,69 +148,24 @@ function ConfirmDialog({
   onConfirm: (force: boolean, volumes: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const uid = useId();
-  const ref = useRef<HTMLDialogElement>(null);
   const { verb, targets } = pending;
   const remove = verb === "remove";
   const runningCount = targets.filter((c) => c.state === "running" || c.state === "restarting" || c.state === "paused").length;
   const [force, setForce] = useState(false);
   const [volumes, setVolumes] = useState(false);
 
-  useEffect(() => {
-    const dlg = ref.current;
-    if (dlg && !dlg.open) dlg.showModal();
-  }, []);
-
   const names = targets.length === 1 ? targets[0].name : t("actions.nContainers", { count: targets.length });
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t(`actions.confirmTitle.${verb}`, { name: names })}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        onConfirm(force, volumes);
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onConfirm(force, volumes);
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t(`actions.confirmTitle.${verb}`, { name: names })}</h1>
-        </header>
-        <div className="dialog-body">
-          {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          {/* Vietnamese has no singular plural form: one key per case. */}
-          <p>{t(`actions.${targets.length > 1 ? "confirmBodyMany" : "confirmBody"}.${verb}`)}</p>
-          {targets.length > 1 && (
-            <ul className="confirm-list mono">
-              {targets.slice(0, 8).map((c) => (
-                <li key={c.id}>{c.name}</li>
-              ))}
-              {targets.length > 8 && <li className="faint">{t("actions.andMore", { count: targets.length - 8 })}</li>}
-            </ul>
-          )}
-          {remove && (
-            <div className="checks-col">
-              {runningCount > 0 && (
-                <label className="check">
-                  <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
-                  {t("actions.force", { count: runningCount })}
-                </label>
-              )}
-              <label className="check">
-                <input type="checkbox" checked={volumes} onChange={(e) => setVolumes(e.target.checked)} />
-                {t("actions.removeVolumes")}
-              </label>
-            </div>
-          )}
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel}>
             {t("actions.cancel")}
@@ -222,9 +178,35 @@ function ConfirmDialog({
           >
             {t(`actions.verbs.${verb}`)}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      {/* Vietnamese has no singular plural form: one key per case. */}
+      <p>{t(`actions.${targets.length > 1 ? "confirmBodyMany" : "confirmBody"}.${verb}`)}</p>
+      {targets.length > 1 && (
+        <ul className="confirm-list mono">
+          {targets.slice(0, 8).map((c) => (
+            <li key={c.id}>{c.name}</li>
+          ))}
+          {targets.length > 8 && <li className="faint">{t("actions.andMore", { count: targets.length - 8 })}</li>}
+        </ul>
+      )}
+      {remove && (
+        <div className="checks-col">
+          {runningCount > 0 && (
+            <label className="check">
+              <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
+              {t("actions.force", { count: runningCount })}
+            </label>
+          )}
+          <label className="check">
+            <input type="checkbox" checked={volumes} onChange={(e) => setVolumes(e.target.checked)} />
+            {t("actions.removeVolumes")}
+          </label>
+        </div>
+      )}
+    </ModalDialog>
   );
 }
 
@@ -244,116 +226,13 @@ export function ActionMenu({
   label: string;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  /** Fixed position: the menu must not be clipped by a scrolling table. */
-  const [pos, setPos] = useState<React.CSSProperties>({});
-  const wrap = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-
-  const toggle = () => {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    const r = button.current!.getBoundingClientRect();
-    const right = window.innerWidth - r.right;
-    const room = window.innerHeight - r.bottom;
-    // About 36px per item: open upwards when it would not fit below.
-    const needed = (verbsFor(target.state).length + (onOpen ? 1 : 0)) * 36 + 16;
-    setPos(
-      room < needed && r.top > room
-        ? { position: "fixed", right, bottom: window.innerHeight - r.top + 6, top: "auto" }
-        : { position: "fixed", right, top: r.bottom + 6 },
-    );
-    setOpen(true);
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: Event) => {
-      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const dismiss = () => setOpen(false);
-    // A fixed menu would drift away from its button: close when something
-    // around the button scrolls (not, say, a log panel elsewhere).
-    const onScroll = (e: Event) => {
-      const t = e.target;
-      if (t === document || (t instanceof Node && t.contains(button.current))) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", dismiss);
-    // Focus the first item so the menu works from the keyboard.
-    wrap.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-    return () => {
-      document.removeEventListener("mousedown", close);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", dismiss);
-    };
-  }, [open]);
-
-  const verbs = verbsFor(target.state);
-
-  return (
-    <div
-      className="menu-wrap"
-      ref={wrap}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && open) {
-          e.stopPropagation();
-          setOpen(false);
-        }
-        if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-          e.preventDefault();
-          const items = [...(wrap.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-          const i = items.indexOf(document.activeElement as HTMLButtonElement);
-          const next = e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
-          items[next]?.focus();
-        }
-      }}
-    >
-      <button
-        ref={button}
-        type="button"
-        className="btn btn-icon"
-        aria-label={label}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        disabled={disabled}
-        onClick={toggle}
-      >
-        <Icon name="more" size={16} />
-      </button>
-      {open && (
-        <div className="popover menu" role="menu" style={pos}>
-          {onOpen && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onOpen();
-              }}
-            >
-              {t("actions.details")}
-            </button>
-          )}
-          {verbs.map((v) => (
-            <button
-              key={v}
-              type="button"
-              role="menuitem"
-              className={v === "remove" || v === "kill" ? "danger-item" : undefined}
-              onClick={() => {
-                setOpen(false);
-                onAction(v);
-              }}
-            >
-              {t(`actions.verbs.${v}`)}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  const items = [
+    ...(onOpen ? [{ label: t("actions.details"), onClick: onOpen }] : []),
+    ...verbsFor(target.state).map((v) => ({
+      label: t(`actions.verbs.${v}`),
+      danger: v === "remove" || v === "kill",
+      onClick: () => onAction(v),
+    })),
+  ];
+  return <RowMenu label={label} items={items} disabled={disabled} />;
 }

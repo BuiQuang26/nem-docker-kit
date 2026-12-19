@@ -157,7 +157,7 @@ export function LineChart({
           </span>
         </>
       )}
-      <span className="chart-max faint">{format(top)}</span>
+      {series.length > 0 && <span className="chart-max faint">{format(top)}</span>}
     </div>
   );
 }

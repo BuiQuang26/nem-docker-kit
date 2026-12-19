@@ -14,6 +14,7 @@ interface Props {
   production: boolean;
   name: string;
   containers: ContainerSummary[] | undefined;
+  onOpenOverview: () => void;
   onBack: () => void;
   onOpenContainer: (id: string) => void;
 }
@@ -24,6 +25,7 @@ export function VolumeDetailView({
   production,
   name,
   containers,
+  onOpenOverview,
   onBack,
   onOpenContainer,
 }: Props) {
@@ -88,9 +90,10 @@ export function VolumeDetailView({
   return (
     <div className="detail">
       <nav className="crumbs" aria-label={t("detail.breadcrumb")}>
-        <button type="button" className="link" onClick={onBack}>
+        <button type="button" className="link" onClick={onOpenOverview}>
           {serverName}
         </button>
+        {production && <span className="tag-prod">{t("server.production")}</span>}
         <span aria-hidden="true">/</span>
         <button type="button" className="link" onClick={onBack}>
           {t("tabs.volumes")}

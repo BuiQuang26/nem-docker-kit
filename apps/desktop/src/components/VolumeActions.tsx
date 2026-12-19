@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "../api/client";
@@ -13,6 +13,7 @@ import type {
 } from "../api/types";
 import { formatBytes } from "../lib/format";
 import { isValidVolumeName, parseKeyValues, shortVolumeName, usersByVolume } from "../lib/volumes";
+import { ModalDialog } from "./Modal";
 
 interface Notice {
   id: number;
@@ -207,15 +208,6 @@ export function useVolumeActions({
   };
 }
 
-export function useModal() {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dlg = ref.current;
-    if (dlg && !dlg.open) dlg.showModal();
-  }, []);
-  return ref;
-}
-
 function CreateDialog({
   existing,
   pending,
@@ -231,7 +223,6 @@ function CreateDialog({
 }) {
   const { t } = useTranslation();
   const uid = useId();
-  const ref = useModal();
   const [name, setName] = useState("");
   const [driver, setDriver] = useState("local");
   const [labels, setLabels] = useState("");
@@ -256,123 +247,112 @@ function CreateDialog({
   const serverField = error?.code === "invalid" ? error.field : undefined;
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("volumes.createTitle")}
+      busy={pending}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        setTouched(true);
+        if (!valid || pending || !("values" in parsedLabels) || !("values" in parsedOpts)) return;
+        onCreate({
+          name: trimmed || null,
+          driver: driver.trim() === "local" ? null : driver.trim(),
+          labels: parsedLabels.values,
+          driverOpts: parsedOpts.values,
+        });
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setTouched(true);
-          if (!valid || pending || !("values" in parsedLabels) || !("values" in parsedOpts)) return;
-          onCreate({
-            name: trimmed || null,
-            driver: driver.trim() === "local" ? null : driver.trim(),
-            labels: parsedLabels.values,
-            driverOpts: parsedOpts.values,
-          });
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("volumes.createTitle")}</h1>
-        </header>
-        <div className="dialog-body">
-          <label className="field">
-            <span>{t("volumes.nameLabel")}</span>
-            <input
-              className="mono"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onBlur={() => setTouched(true)}
-              placeholder={t("volumes.namePlaceholder")}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoComplete="off"
-              autoFocus
-              aria-invalid={(touched && !!nameError) || serverField === "name" || undefined}
-              aria-describedby={`${uid}-name-help`}
-            />
-            {touched && nameError && (
-              <span className="field-error" role="alert">
-                {nameError}
-              </span>
-            )}
-          </label>
-          <p id={`${uid}-name-help`} className="faint small">
-            {trimmed === "" ? t("volumes.nameEmptyHelp") : t("volumes.nameHelp")}
-          </p>
-          <details className="advanced" open={driver !== "local" || labels !== "" || opts !== "" || undefined}>
-            <summary>{t("volumes.advanced")}</summary>
-            <label className="field">
-              <span>{t("volumes.driverLabel")}</span>
-              <input
-                className="mono"
-                value={driver}
-                onChange={(e) => setDriver(e.target.value)}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoComplete="off"
-              />
-            </label>
-            <label className="field">
-              <span>{t("volumes.labelsLabel")}</span>
-              <textarea
-                className="mono"
-                rows={3}
-                value={labels}
-                onChange={(e) => setLabels(e.target.value)}
-                placeholder="team=web"
-                spellCheck={false}
-                aria-invalid={!!lineError(parsedLabels) || undefined}
-              />
-              {lineError(parsedLabels) && (
-                <span className="field-error" role="alert">
-                  {lineError(parsedLabels)}
-                </span>
-              )}
-            </label>
-            <label className="field">
-              <span>{t("volumes.optsLabel")}</span>
-              <textarea
-                className="mono"
-                rows={3}
-                value={opts}
-                onChange={(e) => setOpts(e.target.value)}
-                placeholder={"type=nfs\no=addr=10.0.0.5,rw\ndevice=:/export/data"}
-                spellCheck={false}
-                aria-invalid={!!lineError(parsedOpts) || undefined}
-              />
-              {lineError(parsedOpts) && (
-                <span className="field-error" role="alert">
-                  {lineError(parsedOpts)}
-                </span>
-              )}
-            </label>
-            <p className="faint small">{t("volumes.optsHelp")}</p>
-          </details>
-          {error && (
-            <p className="field-error" role="alert">
-              {t("volumes.createFailed", { message: error.message })}
-            </p>
-          )}
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
-          <button type="button" className="btn btn-lg" onClick={onCancel}>
+          <button type="button" className="btn btn-lg" onClick={onCancel} disabled={pending}>
             {t("actions.cancel")}
           </button>
           <button type="submit" className="btn btn-lg btn-primary" disabled={!valid || pending}>
             {pending ? t("actions.working") : t("volumes.createSubmit")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      <label className="field">
+        <span>{t("volumes.nameLabel")}</span>
+        <input
+          className="mono"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => setTouched(true)}
+          placeholder={t("volumes.namePlaceholder")}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoFocus
+          aria-invalid={(touched && !!nameError) || serverField === "name" || undefined}
+          aria-describedby={`${uid}-name-help`}
+        />
+        {touched && nameError && (
+          <span className="field-error" role="alert">
+            {nameError}
+          </span>
+        )}
+      </label>
+      <p id={`${uid}-name-help`} className="faint small">
+        {trimmed === "" ? t("volumes.nameEmptyHelp") : t("volumes.nameHelp")}
+      </p>
+      <details className="advanced" open={driver !== "local" || labels !== "" || opts !== "" || undefined}>
+        <summary>{t("volumes.advanced")}</summary>
+        <label className="field">
+          <span>{t("volumes.driverLabel")}</span>
+          <input
+            className="mono"
+            value={driver}
+            onChange={(e) => setDriver(e.target.value)}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoComplete="off"
+          />
+        </label>
+        <label className="field">
+          <span>{t("volumes.labelsLabel")}</span>
+          <textarea
+            className="mono"
+            rows={3}
+            value={labels}
+            onChange={(e) => setLabels(e.target.value)}
+            placeholder="team=web"
+            spellCheck={false}
+            aria-invalid={!!lineError(parsedLabels) || undefined}
+          />
+          {lineError(parsedLabels) && (
+            <span className="field-error" role="alert">
+              {lineError(parsedLabels)}
+            </span>
+          )}
+        </label>
+        <label className="field">
+          <span>{t("volumes.optsLabel")}</span>
+          <textarea
+            className="mono"
+            rows={3}
+            value={opts}
+            onChange={(e) => setOpts(e.target.value)}
+            placeholder={"type=nfs\no=addr=10.0.0.5,rw\ndevice=:/export/data"}
+            spellCheck={false}
+            aria-invalid={!!lineError(parsedOpts) || undefined}
+          />
+          {lineError(parsedOpts) && (
+            <span className="field-error" role="alert">
+              {lineError(parsedOpts)}
+            </span>
+          )}
+        </label>
+        <p className="faint small">{t("volumes.optsHelp")}</p>
+      </details>
+      {error && (
+        <p className="field-error" role="alert">
+          {t("volumes.createFailed", { message: error.message })}
+        </p>
+      )}
+    </ModalDialog>
   );
 }
 
@@ -393,8 +373,6 @@ function RemoveDialog({
 }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
-  const uid = useId();
-  const ref = useModal();
   const [understood, setUnderstood] = useState(false);
   // Docker refuses while any container, even a stopped one, mounts it.
   const inUse = names.filter((n) => (users.get(n)?.all.length ?? 0) > 0);
@@ -405,71 +383,15 @@ function RemoveDialog({
   const total = known.reduce((a, b) => a + b, 0);
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("volumes.removeTitle", { name: title })}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        if (understood && free.length > 0) onConfirm(free);
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (understood && free.length > 0) onConfirm(free);
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("volumes.removeTitle", { name: title })}</h1>
-        </header>
-        <div className="dialog-body">
-          {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          <p>{t("volumes.removeBody")}</p>
-          {(many || inUse.length > 0) && (
-            <ul className="confirm-list mono">
-              {names.slice(0, 8).map((n) => {
-                const u = users.get(n);
-                return (
-                  <li key={n} title={n}>
-                    {shortVolumeName(n)}
-                    {u && (
-                      <span className="faint">
-                        {" — "}
-                        {t("volumes.usedByNames", { names: u.all.map((x) => x.container.name).join(", ") })}
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-              {names.length > 8 && <li className="faint">{t("volumes.andMore", { count: names.length - 8 })}</li>}
-            </ul>
-          )}
-          {inUse.length > 0 && (
-            <p className="warn-text">
-              {free.length > 0
-                ? t("volumes.someInUse", { count: inUse.length })
-                : inUse.length === 1
-                  ? t("volumes.allInUseOne")
-                  : t("volumes.allInUseMany", { count: inUse.length })}
-            </p>
-          )}
-          {free.length > 0 && known.length > 0 && (
-            <p className="faint small">{t("volumes.removeSize", { size: formatBytes(total, lang) })}</p>
-          )}
-          {free.length > 0 && (
-            <div className="checks-col">
-              <label className="check">
-                <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
-                {free.length === 1
-                  ? t("volumes.understandOne")
-                  : t("volumes.understandMany", { count: free.length })}
-              </label>
-            </div>
-          )}
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel} autoFocus>
             {t("actions.cancel")}
@@ -479,9 +401,53 @@ function RemoveDialog({
               ? t("volumes.removeN", { count: free.length })
               : t("actions.verbs.remove")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      <p>{t("volumes.removeBody")}</p>
+      {(many || inUse.length > 0) && (
+        <ul className="confirm-list mono">
+          {names.slice(0, 8).map((n) => {
+            const u = users.get(n);
+            return (
+              <li key={n} title={n}>
+                {shortVolumeName(n)}
+                {u && (
+                  <span className="faint">
+                    {" — "}
+                    {t("volumes.usedByNames", { names: u.all.map((x) => x.container.name).join(", ") })}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+          {names.length > 8 && <li className="faint">{t("volumes.andMore", { count: names.length - 8 })}</li>}
+        </ul>
+      )}
+      {inUse.length > 0 && (
+        <p className="warn-text">
+          {free.length > 0
+            ? t("volumes.someInUse", { count: inUse.length })
+            : inUse.length === 1
+              ? t("volumes.allInUseOne")
+              : t("volumes.allInUseMany", { count: inUse.length })}
+        </p>
+      )}
+      {free.length > 0 && known.length > 0 && (
+        <p className="faint small">{t("volumes.removeSize", { size: formatBytes(total, lang) })}</p>
+      )}
+      {free.length > 0 && (
+        <div className="checks-col">
+          <label className="check">
+            <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+            {free.length === 1
+              ? t("volumes.understandOne")
+              : t("volumes.understandMany", { count: free.length })}
+          </label>
+        </div>
+      )}
+    </ModalDialog>
   );
 }
 
@@ -503,7 +469,6 @@ function PruneDialog({
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
   const uid = useId();
-  const ref = useModal();
   const [all, setAll] = useState(false);
   const [understood, setUnderstood] = useState(false);
   // Prefer the daemon's ref count; the container list may be a poll behind.
@@ -530,66 +495,15 @@ function PruneDialog({
   );
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("volumes.pruneTitle")}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        if (picked.length > 0 && understood) onConfirm(all);
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (picked.length > 0 && understood) onConfirm(all);
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("volumes.pruneTitle")}</h1>
-        </header>
-        <div className="dialog-body">
-          {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          <fieldset className="auth">
-            <legend className="sr-only">{t("volumes.pruneMode")}</legend>
-            {option(false, t("volumes.pruneAnonymous"), anon)}
-            {option(true, t("volumes.pruneAll"), unused)}
-          </fieldset>
-          {all && unused.some((v) => !v.anonymous) && <p className="warn-text">{t("volumes.pruneAllWarn")}</p>}
-          <p>
-            {picked.length === 0
-              ? t("volumes.pruneNothing")
-              : known.length > 0
-                ? t("volumes.pruneEstimate", { count: picked.length, size: formatBytes(size, lang) })
-                : t("volumes.pruneEstimateNoSize", { count: picked.length })}
-          </p>
-          {picked.length > 0 && (
-            <ul className="confirm-list mono">
-              {picked.slice(0, 8).map((v) => {
-                const s = sizes.get(v.name)?.size;
-                return (
-                  <li key={v.name} title={v.name}>
-                    {shortVolumeName(v.name)}
-                    {s != null && <span className="faint"> · {formatBytes(s, lang)}</span>}
-                  </li>
-                );
-              })}
-              {picked.length > 8 && <li className="faint">{t("volumes.andMore", { count: picked.length - 8 })}</li>}
-            </ul>
-          )}
-          {picked.length > 0 && (
-            <div className="checks-col">
-              <label className="check">
-                <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
-                {picked.length === 1
-                  ? t("volumes.understandOne")
-                  : t("volumes.understandMany", { count: picked.length })}
-              </label>
-            </div>
-          )}
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel} autoFocus>
             {t("actions.cancel")}
@@ -597,8 +511,47 @@ function PruneDialog({
           <button type="submit" className="btn btn-lg btn-danger" disabled={picked.length === 0 || !understood}>
             {t("volumes.pruneSubmit")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      <fieldset className="auth">
+        <legend className="sr-only">{t("volumes.pruneMode")}</legend>
+        {option(false, t("volumes.pruneAnonymous"), anon)}
+        {option(true, t("volumes.pruneAll"), unused)}
+      </fieldset>
+      {all && unused.some((v) => !v.anonymous) && <p className="warn-text">{t("volumes.pruneAllWarn")}</p>}
+      <p>
+        {picked.length === 0
+          ? t("volumes.pruneNothing")
+          : known.length > 0
+            ? t("volumes.pruneEstimate", { count: picked.length, size: formatBytes(size, lang) })
+            : t("volumes.pruneEstimateNoSize", { count: picked.length })}
+      </p>
+      {picked.length > 0 && (
+        <ul className="confirm-list mono">
+          {picked.slice(0, 8).map((v) => {
+            const s = sizes.get(v.name)?.size;
+            return (
+              <li key={v.name} title={v.name}>
+                {shortVolumeName(v.name)}
+                {s != null && <span className="faint"> · {formatBytes(s, lang)}</span>}
+              </li>
+            );
+          })}
+          {picked.length > 8 && <li className="faint">{t("volumes.andMore", { count: picked.length - 8 })}</li>}
+        </ul>
+      )}
+      {picked.length > 0 && (
+        <div className="checks-col">
+          <label className="check">
+            <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+            {picked.length === 1
+              ? t("volumes.understandOne")
+              : t("volumes.understandMany", { count: picked.length })}
+          </label>
+        </div>
+      )}
+    </ModalDialog>
   );
 }

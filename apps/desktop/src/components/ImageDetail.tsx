@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import type { CommandError, ContainerSummary, ImageDetail, ServerId } from "../api/types";
 import { formatBytes, formatRelative } from "../lib/format";
 import { shortImageId } from "../lib/images";
+import { onTabListKeyDown } from "../lib/tablist";
 import { EnvTab } from "./ContainerDetail";
 import { useImageActions } from "./ImageActions";
 import { ContainerStateBadge } from "./Status";
@@ -19,6 +20,7 @@ interface Props {
   production: boolean;
   imageId: string;
   containers: ContainerSummary[] | undefined;
+  onOpenOverview: () => void;
   onBack: () => void;
   onOpenContainer: (id: string) => void;
 }
@@ -29,6 +31,7 @@ export function ImageDetailView({
   production,
   imageId,
   containers,
+  onOpenOverview,
   onBack,
   onOpenContainer,
 }: Props) {
@@ -87,9 +90,10 @@ export function ImageDetailView({
   return (
     <div className="detail">
       <nav className="crumbs" aria-label={t("detail.breadcrumb")}>
-        <button type="button" className="link" onClick={onBack}>
+        <button type="button" className="link" onClick={onOpenOverview}>
           {serverName}
         </button>
+        {production && <span className="tag-prod">{t("server.production")}</span>}
         <span aria-hidden="true">/</span>
         <button type="button" className="link" onClick={onBack}>
           {t("tabs.images")}
@@ -134,7 +138,12 @@ export function ImageDetailView({
       </header>
       <div className="banners">{actions.banners}</div>
 
-      <div className="tabs" role="tablist" aria-label={t("detail.tabsLabel")}>
+      <div
+        className="tabs"
+        role="tablist"
+        aria-label={t("detail.tabsLabel")}
+        onKeyDown={(e) => onTabListKeyDown(e, TABS, tab, setTab)}
+      >
         {TABS.map((x) => (
           <button
             key={x}
@@ -142,6 +151,7 @@ export function ImageDetailView({
             role="tab"
             className="tab"
             aria-selected={x === tab}
+            tabIndex={x === tab ? 0 : -1}
             onClick={() => setTab(x)}
           >
             {t(`imageDetail.tabs.${x}`)}

@@ -45,10 +45,20 @@ export function ServerHeader({ overview, onDisconnect, disconnecting, onEdit }: 
               onClick={onDisconnect}
               disabled={disconnecting}
             />
-            <IconButton label={t("server.terminal")} icon="terminal" />
-            <button className="btn btn-sm btn-primary" type="button">
+            <IconButton
+              label={`${t("server.terminal")} (${t("comingSoon.short")})`}
+              icon="terminal"
+              disabled
+            />
+            <button
+              className="btn btn-sm"
+              type="button"
+              disabled
+              title={t("comingSoon.short")}
+            >
               <Icon name="play" size={12} />
               {t("server.run")}
+              <span className="soon">{t("comingSoon.badge")}</span>
             </button>
           </>
         )}

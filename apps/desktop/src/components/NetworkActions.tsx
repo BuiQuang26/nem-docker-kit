@@ -23,7 +23,8 @@ import {
   usersByNetwork,
 } from "../lib/networks";
 import { parseKeyValues } from "../lib/volumes";
-import { useModal } from "./VolumeActions";
+import { ModalDialog } from "./Modal";
+import { Select } from "./Select";
 
 interface Notice {
   id: number;
@@ -304,7 +305,6 @@ function CreateDialog({
 }) {
   const { t } = useTranslation();
   const uid = useId();
-  const ref = useModal();
   const [name, setName] = useState("");
   const [driver, setDriver] = useState("bridge");
   const [internal, setInternal] = useState(false);
@@ -380,39 +380,39 @@ function CreateDialog({
   const advancedOpen = driver !== "bridge" || attachable || ipv6 || labels !== "" || opts !== "";
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("networks.createTitle")}
+      busy={pending}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        setTouched(true);
+        if (!valid || pending || !("values" in parsedLabels) || !("values" in parsedOpts)) return;
+        onCreate({
+          name: n,
+          driver: driver.trim() === "bridge" ? null : driver.trim(),
+          internal,
+          attachable,
+          ipv6,
+          subnet: s || null,
+          gateway: g || null,
+          ipRange: r || null,
+          labels: parsedLabels.values,
+          options: parsedOpts.values,
+        });
       }}
+      footer={
+        <>
+          <span className="spacer" />
+          <button type="button" className="btn btn-lg" onClick={onCancel} disabled={pending}>
+            {t("actions.cancel")}
+          </button>
+          <button type="submit" className="btn btn-lg btn-primary" disabled={!valid || pending}>
+            {pending ? t("actions.working") : t("networks.createSubmit")}
+          </button>
+        </>
+      }
     >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setTouched(true);
-          if (!valid || pending || !("values" in parsedLabels) || !("values" in parsedOpts)) return;
-          onCreate({
-            name: n,
-            driver: driver.trim() === "bridge" ? null : driver.trim(),
-            internal,
-            attachable,
-            ipv6,
-            subnet: s || null,
-            gateway: g || null,
-            ipRange: r || null,
-            labels: parsedLabels.values,
-            options: parsedOpts.values,
-          });
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("networks.createTitle")}</h1>
-        </header>
-        <div className="dialog-body">
           <label className="field">
             <span>{t("networks.nameLabel")}</span>
             <input
@@ -556,18 +556,7 @@ function CreateDialog({
               {t("networks.createFailed", { message: error.message })}
             </p>
           )}
-        </div>
-        <footer className="dialog-foot">
-          <span className="spacer" />
-          <button type="button" className="btn btn-lg" onClick={onCancel}>
-            {t("actions.cancel")}
-          </button>
-          <button type="submit" className="btn btn-lg btn-primary" disabled={!valid || pending}>
-            {pending ? t("actions.working") : t("networks.createSubmit")}
-          </button>
-        </footer>
-      </form>
-    </dialog>
+    </ModalDialog>
   );
 }
 
@@ -611,8 +600,6 @@ function RemoveDialog({
   onConfirm: (ids: string[]) => void;
 }) {
   const { t } = useTranslation();
-  const uid = useId();
-  const ref = useModal();
   const [understood, setUnderstood] = useState(false);
   const builtin = targets.filter((n) => n.builtin);
   const active = targets.filter((n) => !n.builtin && !removable(n, users));
@@ -623,69 +610,15 @@ function RemoveDialog({
   const title = many ? t("networks.nNetworks", { count: targets.length }) : (targets[0]?.name ?? "");
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("networks.removeTitle", { name: title })}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        if (ok) onConfirm(free.map((n) => n.id));
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (ok) onConfirm(free.map((n) => n.id));
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("networks.removeTitle", { name: title })}</h1>
-        </header>
-        <div className="dialog-body">
-          {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          <p>{t("networks.removeBody")}</p>
-          {many && (
-            <ul className="confirm-list mono">
-              {targets.slice(0, 8).map((n) => (
-                <li key={n.id}>
-                  {n.name}
-                  {n.builtin ? (
-                    <span className="faint"> — {t("networks.builtinBadge")}</span>
-                  ) : !removable(n, users) ? (
-                    <span className="faint"> — {runningOn(n, users).join(", ")}</span>
-                  ) : null}
-                </li>
-              ))}
-              {targets.length > 8 && (
-                <li className="faint">{t("networks.andMore", { count: targets.length - 8 })}</li>
-              )}
-            </ul>
-          )}
-          {free.length === 0 ? (
-            <p className="warn-text">
-              {many
-                ? t("networks.blockedMany")
-                : t("networks.blockedOne", { names: runningOn(targets[0], users).join(", ") })}
-            </p>
-          ) : (
-            <>
-              {builtin.length > 0 && <p className="faint small">{t("networks.skipBuiltin", { count: builtin.length })}</p>}
-              {active.length > 0 && <p className="warn-text">{t("networks.skipActive", { count: active.length })}</p>}
-            </>
-          )}
-          <StoppedUsers networks={free} users={users} />
-          {free.some((n) => n.composeProject) && <p className="faint small">{t("networks.composeNote")}</p>}
-          {stopped && (
-            <div className="checks-col">
-              <label className="check">
-                <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
-                {t("networks.understandStopped")}
-              </label>
-            </div>
-          )}
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel} autoFocus>
             {t("actions.cancel")}
@@ -695,9 +628,51 @@ function RemoveDialog({
               ? t("networks.removeN", { count: free.length })
               : t("actions.verbs.remove")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      <p>{t("networks.removeBody")}</p>
+      {many && (
+        <ul className="confirm-list mono">
+          {targets.slice(0, 8).map((n) => (
+            <li key={n.id}>
+              {n.name}
+              {n.builtin ? (
+                <span className="faint"> — {t("networks.builtinBadge")}</span>
+              ) : !removable(n, users) ? (
+                <span className="faint"> — {runningOn(n, users).join(", ")}</span>
+              ) : null}
+            </li>
+          ))}
+          {targets.length > 8 && (
+            <li className="faint">{t("networks.andMore", { count: targets.length - 8 })}</li>
+          )}
+        </ul>
+      )}
+      {free.length === 0 ? (
+        <p className="warn-text">
+          {many
+            ? t("networks.blockedMany")
+            : t("networks.blockedOne", { names: runningOn(targets[0], users).join(", ") })}
+        </p>
+      ) : (
+        <>
+          {builtin.length > 0 && <p className="faint small">{t("networks.skipBuiltin", { count: builtin.length })}</p>}
+          {active.length > 0 && <p className="warn-text">{t("networks.skipActive", { count: active.length })}</p>}
+        </>
+      )}
+      <StoppedUsers networks={free} users={users} />
+      {free.some((n) => n.composeProject) && <p className="faint small">{t("networks.composeNote")}</p>}
+      {stopped && (
+        <div className="checks-col">
+          <label className="check">
+            <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+            {t("networks.understandStopped")}
+          </label>
+        </div>
+      )}
+    </ModalDialog>
   );
 }
 
@@ -715,60 +690,21 @@ function PruneDialog({
   onConfirm: () => void;
 }) {
   const { t } = useTranslation();
-  const uid = useId();
-  const ref = useModal();
   const [understood, setUnderstood] = useState(false);
   const picked = networks.filter((n) => removable(n, users));
   const stopped = hasStoppedUsers(picked, users);
   const ok = picked.length > 0 && (!stopped || understood);
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("networks.pruneTitle")}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        if (ok) onConfirm();
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (ok) onConfirm();
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("networks.pruneTitle")}</h1>
-        </header>
-        <div className="dialog-body">
-          {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          <p>{t("networks.pruneBody")}</p>
-          {picked.length === 0 ? (
-            <p>{t("networks.pruneNothing")}</p>
-          ) : (
-            <>
-              <p>{t("networks.pruneEstimate", { count: picked.length })}</p>
-              <ul className="confirm-list mono">
-                {picked.slice(0, 8).map((n) => (
-                  <li key={n.id}>{n.name}</li>
-                ))}
-                {picked.length > 8 && <li className="faint">{t("networks.andMore", { count: picked.length - 8 })}</li>}
-              </ul>
-            </>
-          )}
-          <StoppedUsers networks={picked} users={users} />
-          {stopped && (
-            <div className="checks-col">
-              <label className="check">
-                <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
-                {t("networks.understandStopped")}
-              </label>
-            </div>
-          )}
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel} autoFocus>
             {t("actions.cancel")}
@@ -776,9 +712,34 @@ function PruneDialog({
           <button type="submit" className="btn btn-lg btn-danger" disabled={!ok}>
             {t("networks.pruneSubmit")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      <p>{t("networks.pruneBody")}</p>
+      {picked.length === 0 ? (
+        <p>{t("networks.pruneNothing")}</p>
+      ) : (
+        <>
+          <p>{t("networks.pruneEstimate", { count: picked.length })}</p>
+          <ul className="confirm-list mono">
+            {picked.slice(0, 8).map((n) => (
+              <li key={n.id}>{n.name}</li>
+            ))}
+            {picked.length > 8 && <li className="faint">{t("networks.andMore", { count: picked.length - 8 })}</li>}
+          </ul>
+        </>
+      )}
+      <StoppedUsers networks={picked} users={users} />
+      {stopped && (
+        <div className="checks-col">
+          <label className="check">
+            <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+            {t("networks.understandStopped")}
+          </label>
+        </div>
+      )}
+    </ModalDialog>
   );
 }
 
@@ -799,7 +760,6 @@ function ConnectDialog({
 }) {
   const { t } = useTranslation();
   const uid = useId();
-  const ref = useModal();
   const candidates = containers
     .filter((c) => !c.networks?.some((l) => linksTo(l, network)))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -825,97 +785,88 @@ function ConnectDialog({
   const serverField = error?.code === "invalid" ? error.field : undefined;
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("networks.connectTitle", { name: network.name })}
+      busy={pending}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        if (!valid || pending || !target) return;
+        onConnect({ container: target.id, aliases: aliasList, ipv4: ipText || null }, target.name);
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!valid || pending || !target) return;
-          onConnect({ container: target.id, aliases: aliasList, ipv4: ipText || null }, target.name);
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("networks.connectTitle", { name: network.name })}</h1>
-        </header>
-        <div className="dialog-body">
-          {candidates.length === 0 ? (
-            <p>{t("networks.noCandidates")}</p>
-          ) : (
-            <>
-              <label className="field">
-                <span>{t("networks.containerLabel")}</span>
-                <select value={picked} onChange={(e) => setPicked(e.target.value)} autoFocus>
-                  {candidates.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                      {ACTIVE_STATES.has(c.state) ? "" : ` (${t("networks.stoppedSuffix")})`}
-                    </option>
-                  ))}
-                </select>
-                <FieldError text={serverField === "container" ? error!.message : null} />
-              </label>
-              {target && !ACTIVE_STATES.has(target.state) && (
-                <p className="faint small">{t("networks.stoppedNote")}</p>
-              )}
-              <label className="field">
-                <span>{t("networks.aliasesLabel")}</span>
-                <input
-                  className="mono"
-                  value={aliases}
-                  onChange={(e) => setAliases(e.target.value)}
-                  placeholder={t("networks.aliasesPlaceholder")}
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  autoComplete="off"
-                  aria-invalid={!!aliasError || serverField === "aliases" || undefined}
-                />
-                <FieldError text={aliasError ?? (serverField === "aliases" ? error!.message : null)} />
-              </label>
-              <label className="field">
-                <span>{t("networks.ipv4Label")}</span>
-                <input
-                  className="mono"
-                  value={ip}
-                  onChange={(e) => setIp(e.target.value)}
-                  placeholder={subnet ? t("networks.ipv4Placeholder") : "—"}
-                  disabled={!subnet}
-                  spellCheck={false}
-                  autoComplete="off"
-                  aria-invalid={!!ipError || serverField === "ipv4" || undefined}
-                  aria-describedby={`${uid}-ip-help`}
-                />
-                <FieldError text={ipError ?? (serverField === "ipv4" ? error!.message : null)} />
-              </label>
-              <p id={`${uid}-ip-help`} className="faint small">
-                {subnet ? t("networks.ipv4Help", { subnet }) : t("networks.ipv4NoSubnet")}
-              </p>
-            </>
-          )}
-          {error && !serverField && (
-            <p className="field-error" role="alert">
-              {t("networks.connectFailed", { message: error.message })}
-            </p>
-          )}
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
-          <button type="button" className="btn btn-lg" onClick={onCancel}>
+          <button type="button" className="btn btn-lg" onClick={onCancel} disabled={pending}>
             {t("actions.cancel")}
           </button>
           <button type="submit" className="btn btn-lg btn-primary" disabled={!valid || pending}>
             {pending ? t("actions.working") : t("networks.connectSubmit")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {candidates.length === 0 ? (
+        <p>{t("networks.noCandidates")}</p>
+      ) : (
+        <>
+          <div className="field">
+            <label htmlFor={`${uid}-container`}>{t("networks.containerLabel")}</label>
+            <Select
+              id={`${uid}-container`}
+              value={picked}
+              autoFocus
+              options={candidates.map((c) => ({
+                value: c.id,
+                label: `${c.name}${ACTIVE_STATES.has(c.state) ? "" : ` (${t("networks.stoppedSuffix")})`}`,
+              }))}
+              onChange={setPicked}
+            />
+            <FieldError text={serverField === "container" ? error!.message : null} />
+          </div>
+          {target && !ACTIVE_STATES.has(target.state) && (
+            <p className="faint small">{t("networks.stoppedNote")}</p>
+          )}
+          <label className="field">
+            <span>{t("networks.aliasesLabel")}</span>
+            <input
+              className="mono"
+              value={aliases}
+              onChange={(e) => setAliases(e.target.value)}
+              placeholder={t("networks.aliasesPlaceholder")}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoComplete="off"
+              aria-invalid={!!aliasError || serverField === "aliases" || undefined}
+            />
+            <FieldError text={aliasError ?? (serverField === "aliases" ? error!.message : null)} />
+          </label>
+          <label className="field">
+            <span>{t("networks.ipv4Label")}</span>
+            <input
+              className="mono"
+              value={ip}
+              onChange={(e) => setIp(e.target.value)}
+              placeholder={subnet ? t("networks.ipv4Placeholder") : "—"}
+              disabled={!subnet}
+              spellCheck={false}
+              autoComplete="off"
+              aria-invalid={!!ipError || serverField === "ipv4" || undefined}
+              aria-describedby={`${uid}-ip-help`}
+            />
+            <FieldError text={ipError ?? (serverField === "ipv4" ? error!.message : null)} />
+          </label>
+          <p id={`${uid}-ip-help`} className="faint small">
+            {subnet ? t("networks.ipv4Help", { subnet }) : t("networks.ipv4NoSubnet")}
+          </p>
+        </>
+      )}
+      {error && !serverField && (
+        <p className="field-error" role="alert">
+          {t("networks.connectFailed", { message: error.message })}
+        </p>
+      )}
+    </ModalDialog>
   );
 }
 
@@ -933,36 +884,17 @@ function DisconnectDialog({
   onConfirm: () => void;
 }) {
   const { t } = useTranslation();
-  const uid = useId();
-  const ref = useModal();
   const running = ACTIVE_STATES.has(container.state);
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("networks.disconnectTitle", { container: container.name, network: network.name })}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        onConfirm();
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onConfirm();
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>
-            {t("networks.disconnectTitle", { container: container.name, network: network.name })}
-          </h1>
-        </header>
-        <div className="dialog-body">
-          {production && running && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          <p>{running ? t("networks.disconnectBody") : t("networks.disconnectStopped")}</p>
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel} autoFocus>
             {t("actions.cancel")}
@@ -970,8 +902,11 @@ function DisconnectDialog({
           <button type="submit" className="btn btn-lg btn-danger">
             {t("networks.disconnectSubmit")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && running && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      <p>{running ? t("networks.disconnectBody") : t("networks.disconnectStopped")}</p>
+    </ModalDialog>
   );
 }

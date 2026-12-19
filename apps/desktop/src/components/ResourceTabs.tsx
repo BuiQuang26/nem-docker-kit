@@ -1,5 +1,7 @@
 import { useTranslation } from "react-i18next";
 
+import { onTabListKeyDown } from "../lib/tablist";
+
 export const TABS = [
   "overview",
   "containers",
@@ -20,7 +22,12 @@ interface Props {
 export function ResourceTabs({ active, onChange, counts }: Props) {
   const { t } = useTranslation();
   return (
-    <div className="tabs" role="tablist" aria-label={t("tabs.label")}>
+    <div
+      className="tabs"
+      role="tablist"
+      aria-label={t("tabs.label")}
+      onKeyDown={(e) => onTabListKeyDown(e, TABS, active, onChange)}
+    >
       {TABS.map((tab) => (
         <button
           key={tab}
@@ -28,6 +35,7 @@ export function ResourceTabs({ active, onChange, counts }: Props) {
           role="tab"
           className="tab"
           aria-selected={tab === active}
+          tabIndex={tab === active ? 0 : -1}
           onClick={() => onChange(tab)}
         >
           {t(`tabs.${tab}`)}

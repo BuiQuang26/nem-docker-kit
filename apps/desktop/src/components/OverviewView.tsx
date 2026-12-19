@@ -254,8 +254,9 @@ function DiskSection({
   const reclaimable = disk ? DISK_PARTS.reduce((n, k) => n + disk[k].reclaimable, 0) : 0;
   const shown = disk ? DISK_PARTS.filter((k) => disk[k].size > 0) : [];
 
-  // Tooltip sits over the middle of the hovered segment.
+  // Tooltip sits over the middle of the hovered segment, clamped near edges.
   let tipLeft = 0;
+  let tipAlign = "";
   if (disk && hover && total > 0) {
     let before = 0;
     for (const k of shown) {
@@ -263,6 +264,13 @@ function DiskSection({
       before += disk[k].size;
     }
     tipLeft = ((before + disk[hover].size / 2) / total) * 100;
+    if (tipLeft < 18) {
+      tipLeft = Math.max(0, (before / total) * 100);
+      tipAlign = " tip-start";
+    } else if (tipLeft > 82) {
+      tipLeft = Math.min(100, ((before + disk[hover].size) / total) * 100);
+      tipAlign = " tip-end";
+    }
   }
 
   return (
@@ -322,7 +330,7 @@ function DiskSection({
               ))}
             </div>
             {hover && (
-              <div className="viz-tip" style={{ left: `${tipLeft}%` }} role="presentation">
+              <div className={`viz-tip${tipAlign}`} style={{ left: `${tipLeft}%` }} role="presentation">
                 <strong>{t(`overview.part.${hover}`)}</strong>
                 <span>
                   {fmt(disk[hover].size)} · {Math.round((disk[hover].size / total) * 100)}%

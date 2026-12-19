@@ -1,5 +1,7 @@
 /* Design tokens from the UI canvas ("Graphite console"). */
 :root {
+  color-scheme: dark;
+
   --bg: #0f1115;
   --bg-sidebar: #14171c;
   --surface: #161a20;

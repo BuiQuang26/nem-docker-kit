@@ -12,6 +12,9 @@ import type {
   SshConfigHost,
   TransportPreference,
 } from "../api/types";
+import { Icon } from "./Icon";
+import { ModalDialog } from "./Modal";
+import { Select } from "./Select";
 
 type AuthKind = AuthMethod["kind"];
 
@@ -86,19 +89,25 @@ interface Props {
 
 export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: Props) {
   const { t } = useTranslation();
-  const ref = useRef<HTMLDialogElement>(null);
   const uid = useId();
+  const importWrap = useRef<HTMLDivElement>(null);
+  const importBtn = useRef<HTMLButtonElement>(null);
   const [form, setForm] = useState<Form>(() => (editing ? fromProfile(editing) : EMPTY));
   const [report, setReport] = useState<{ key: string; report: ProbeReport } | null>(null);
   const [trusted, setTrusted] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<{ field: string; message: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [showSecret, setShowSecret] = useState(false);
 
   useEffect(() => {
-    const dlg = ref.current;
-    if (dlg && !dlg.open) dlg.showModal();
-  }, []);
+    if (!importOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!importWrap.current?.contains(e.target as Node)) setImportOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [importOpen]);
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) => {
     setForm((f) => {
@@ -254,64 +263,100 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
     (e) => e && (e as CommandError).code !== "invalid",
   ) as CommandError | undefined;
 
-  return (
-    <dialog
-      ref={ref}
-      className="dialog"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
+  const importControl = (
+    <div
+      ref={importWrap}
+      className="import-wrap"
+      onKeyDown={(e) => {
+        if (!importOpen) return;
+        // Esc closes the menu, not the whole dialog.
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setImportOpen(false);
+          importBtn.current?.focus();
+          return;
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          const items = [...(importWrap.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+          if (items.length === 0) return;
+          e.preventDefault();
+          const i = items.indexOf(document.activeElement as HTMLButtonElement);
+          const next = e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+          items[next]?.focus();
+        }
       }}
     >
-      <form onSubmit={onSubmit} noValidate>
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{editing ? t("serverForm.editTitle") : t("serverForm.title")}</h1>
-          <div
-            className="import-wrap"
-            onKeyDown={(e) => {
-              // Esc closes the menu, not the whole dialog.
-              if (e.key === "Escape" && importOpen) {
-                e.preventDefault();
-                e.stopPropagation();
-                setImportOpen(false);
-              }
-            }}
-          >
-            <button
-              type="button"
-              className="btn"
-              aria-expanded={importOpen}
-              onClick={() => setImportOpen((o) => !o)}
-            >
-              {t("serverForm.import")}
+      <button
+        ref={importBtn}
+        type="button"
+        className="btn"
+        aria-haspopup="menu"
+        aria-expanded={importOpen}
+        onClick={() => setImportOpen((o) => !o)}
+      >
+        {t("serverForm.import")}
+      </button>
+      {importOpen && (
+        <div className="popover" role="menu">
+          {sshHosts.isLoading && <p className="muted">{t("loading")}</p>}
+          {sshHosts.error && <p className="muted">{(sshHosts.error as unknown as CommandError).message}</p>}
+          {sshHosts.data?.length === 0 && <p className="muted">{t("serverForm.importEmpty")}</p>}
+          {sshHosts.data?.map((h) => (
+            <button key={h.alias} type="button" role="menuitem" onClick={() => applyImport(h)}>
+              <span>{h.alias}</span>
+              <span className="mono faint">
+                {h.user ? `${h.user}@` : ""}
+                {h.hostName ?? h.alias}
+                {h.port ? `:${h.port}` : ""}
+              </span>
             </button>
-            {importOpen && (
-              <div className="popover" role="menu">
-                {sshHosts.isLoading && <p className="muted">{t("loading")}</p>}
-                {sshHosts.error && <p className="muted">{(sshHosts.error as unknown as CommandError).message}</p>}
-                {sshHosts.data?.length === 0 && <p className="muted">{t("serverForm.importEmpty")}</p>}
-                {sshHosts.data?.map((h) => (
-                  <button key={h.alias} type="button" role="menuitem" onClick={() => applyImport(h)}>
-                    <span>{h.alias}</span>
-                    <span className="mono faint">
-                      {h.user ? `${h.user}@` : ""}
-                      {h.hostName ?? h.alias}
-                      {h.port ? `:${h.port}` : ""}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          <button type="button" className="btn btn-icon" aria-label={t("serverForm.close")} onClick={onClose}>
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <path d="M6 6l12 12M18 6 6 18" />
-            </svg>
-          </button>
-        </header>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
-        <div className="dialog-body">
+  const footer = (
+    <>
+      {editing &&
+        (confirmDelete ? (
+          <span className="confirm-delete">
+            {t("serverForm.deleteConfirm", { name: editing.name })}
+            <button type="button" className="btn btn-danger" onClick={() => remove.mutate()} disabled={remove.isPending}>
+              {t("serverForm.delete")}
+            </button>
+            <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
+              {t("serverForm.keep")}
+            </button>
+          </span>
+        ) : (
+          <button type="button" className="btn btn-ghost-danger" onClick={() => setConfirmDelete(true)}>
+            {t("serverForm.delete")}
+          </button>
+        ))}
+      <span className="spacer" />
+      {needsTrust && <span className="faint foot-hint">{t("serverForm.trustFirst")}</span>}
+      <button type="button" className="btn btn-lg" onClick={onClose} disabled={busy}>
+        {t("serverForm.cancel")}
+      </button>
+      <button type="submit" className="btn btn-primary btn-lg" disabled={busy || needsTrust}>
+        {save.isPending ? t("serverForm.saving") : t("serverForm.saveConnect")}
+      </button>
+    </>
+  );
+
+  return (
+    <ModalDialog
+      title={editing ? t("serverForm.editTitle") : t("serverForm.title")}
+      size="lg"
+      busy={busy}
+      noValidate
+      headExtra={importControl}
+      onClose={onClose}
+      onSubmit={onSubmit}
+      footer={footer}
+    >
           <div className="grid-2">
             <label className="field">
               {t("serverForm.name")}
@@ -398,7 +443,24 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
                   </label>
                   <label className="field">
                     {t("serverForm.passphrase")}
-                    <input type="password" value={form.secret} onChange={(e) => set("secret", e.target.value)} placeholder={savedSecret ? t("serverForm.savedSecret") : t("serverForm.optional")} autoComplete="off" />
+                    <span className="secret-input">
+                      <input
+                        type={showSecret ? "text" : "password"}
+                        value={form.secret}
+                        onChange={(e) => set("secret", e.target.value)}
+                        placeholder={savedSecret ? t("serverForm.savedSecret") : t("serverForm.optional")}
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-icon secret-toggle"
+                        aria-label={showSecret ? t("serverForm.hideSecret") : t("serverForm.showSecret")}
+                        aria-pressed={showSecret}
+                        onClick={() => setShowSecret((v) => !v)}
+                      >
+                        <Icon name={showSecret ? "eyeOff" : "eye"} size={15} />
+                      </button>
+                    </span>
                   </label>
                 </div>
                 <label className="check">
@@ -412,7 +474,25 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
               <>
                 <label className="field narrow">
                   {t("serverForm.password")}
-                  <input type="password" value={form.secret} onChange={(e) => set("secret", e.target.value)} placeholder={savedSecret ? t("serverForm.savedSecret") : ""} autoComplete="off" {...invalid("secret")} />
+                  <span className="secret-input">
+                    <input
+                      type={showSecret ? "text" : "password"}
+                      value={form.secret}
+                      onChange={(e) => set("secret", e.target.value)}
+                      placeholder={savedSecret ? t("serverForm.savedSecret") : ""}
+                      autoComplete="off"
+                      {...invalid("secret")}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-icon secret-toggle"
+                      aria-label={showSecret ? t("serverForm.hideSecret") : t("serverForm.showSecret")}
+                      aria-pressed={showSecret}
+                      onClick={() => setShowSecret((v) => !v)}
+                    >
+                      <Icon name={showSecret ? "eyeOff" : "eye"} size={15} />
+                    </button>
+                  </span>
                   {err("secret")}
                 </label>
                 <label className="check">
@@ -431,17 +511,20 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
                 <input className="mono" value={form.proxyJump} onChange={(e) => set("proxyJump", e.target.value)} placeholder="user@bastion:22" spellCheck={false} />
                 {form.proxyJump && <span className="hint">{t("serverForm.proxyJumpSoon")}</span>}
               </label>
-              <label className="field">
-                {t("serverForm.transport")}
-                <select value={form.transport} onChange={(e) => set("transport", e.target.value as TransportPreference)}>
-                  <option value="auto">{t("serverForm.transports.auto")}</option>
-                  <option value="socketForward">{t("serverForm.transports.socketForward")}</option>
-                  <option value="dialStdio">{t("serverForm.transports.dialStdio")}</option>
-                  <option value="cli" disabled>
-                    {t("serverForm.transports.cli")}
-                  </option>
-                </select>
-              </label>
+              <div className="field">
+                <label htmlFor={`${uid}-transport`}>{t("serverForm.transport")}</label>
+                <Select
+                  id={`${uid}-transport`}
+                  value={form.transport}
+                  options={[
+                    { value: "auto", label: t("serverForm.transports.auto") },
+                    { value: "socketForward", label: t("serverForm.transports.socketForward") },
+                    { value: "dialStdio", label: t("serverForm.transports.dialStdio") },
+                    { value: "cli", label: t("serverForm.transports.cli"), disabled: true },
+                  ]}
+                  onChange={(v) => set("transport", v as TransportPreference)}
+                />
+              </div>
               <label className="field">
                 {t("serverForm.dockerSocket")}
                 <input className="mono" value={form.dockerSocket} onChange={(e) => set("dockerSocket", e.target.value)} spellCheck={false} {...invalid("dockerSocket")} />
@@ -528,35 +611,6 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
               {t(`errors.${otherError.code}`, { defaultValue: t("errors.generic", { message: otherError.message }) })}
             </p>
           )}
-        </div>
-
-        <footer className="dialog-foot">
-          {editing &&
-            (confirmDelete ? (
-              <span className="confirm-delete">
-                {t("serverForm.deleteConfirm", { name: editing.name })}
-                <button type="button" className="btn btn-danger" onClick={() => remove.mutate()} disabled={remove.isPending}>
-                  {t("serverForm.delete")}
-                </button>
-                <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
-                  {t("serverForm.keep")}
-                </button>
-              </span>
-            ) : (
-              <button type="button" className="btn btn-ghost-danger" onClick={() => setConfirmDelete(true)}>
-                {t("serverForm.delete")}
-              </button>
-            ))}
-          <span className="spacer" />
-          {needsTrust && <span className="faint foot-hint">{t("serverForm.trustFirst")}</span>}
-          <button type="button" className="btn btn-lg" onClick={onClose} disabled={busy}>
-            {t("serverForm.cancel")}
-          </button>
-          <button type="submit" className="btn btn-primary btn-lg" disabled={busy || needsTrust}>
-            {save.isPending ? t("serverForm.saving") : t("serverForm.saveConnect")}
-          </button>
-        </footer>
-      </form>
-    </dialog>
+    </ModalDialog>
   );
 }

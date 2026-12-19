@@ -7,7 +7,7 @@ import type { ContainerSummary, NetworkSummary, ServerId } from "../api/types";
 import { formatRelative } from "../lib/format";
 import { subnetsOf } from "../lib/networks";
 import { Icon } from "./Icon";
-import { RowMenu } from "./ImagesView";
+import { RowMenu } from "./RowMenu";
 import { useNetworkActions } from "./NetworkActions";
 
 type Filter = "all" | "inUse" | "unused" | "builtin";
@@ -201,13 +201,13 @@ export function NetworksView({ serverId, production, containers, onOpen }: Props
                       <th scope="col" aria-sort={ariaSort("name")}>
                         {sortHead("name", t("networks.cols.name"))}
                       </th>
-                      <th scope="col" style={{ width: "9%" }}>{t("networks.cols.driver")}</th>
-                      <th scope="col" style={{ width: "17%" }}>{t("networks.cols.subnet")}</th>
-                      <th scope="col" style={{ width: "24%" }}>{t("networks.cols.usedBy")}</th>
-                      <th scope="col" style={{ width: "11%" }} aria-sort={ariaSort("created")}>
+                      <th scope="col" style={{ width: "74px" }}>{t("networks.cols.driver")}</th>
+                      <th scope="col" style={{ width: "18%" }}>{t("networks.cols.subnet")}</th>
+                      <th scope="col" style={{ width: "23%" }}>{t("networks.cols.usedBy")}</th>
+                      <th scope="col" style={{ width: "92px" }} aria-sort={ariaSort("created")}>
                         {sortHead("created", t("networks.cols.created"))}
                       </th>
-                      <th scope="col" style={{ width: "60px" }}>
+                      <th scope="col" style={{ width: "44px" }}>
                         <span className="sr-only">{t("images.cols.actions")}</span>
                       </th>
                     </tr>

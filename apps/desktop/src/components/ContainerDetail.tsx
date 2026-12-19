@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../api/client";
 import type { CommandError, ContainerDetail, ServerId } from "../api/types";
 import { formatBytes, formatPort, formatRelative } from "../lib/format";
+import { onTabListKeyDown } from "../lib/tablist";
 import { ActionMenu, type Verb, useContainerActions } from "./ContainerActions";
 import { LineChart, type StatPoint, useStatFormat, useStatsHistory } from "./ContainerStats";
 import { LogsPanel } from "./LogsPanel";
@@ -19,7 +20,9 @@ interface Props {
   serverName: string;
   production: boolean;
   containerId: string;
+  onOpenOverview: () => void;
   onBack: () => void;
+  onOpenStack?: (project: string) => void;
   onOpenVolume?: (name: string) => void;
   onOpenNetwork?: (name: string) => void;
 }
@@ -29,7 +32,9 @@ export function ContainerDetailView({
   serverName,
   production,
   containerId,
+  onOpenOverview,
   onBack,
+  onOpenStack,
   onOpenVolume,
   onOpenNetwork,
 }: Props) {
@@ -84,13 +89,24 @@ export function ContainerDetailView({
   return (
     <div className={tab === "logs" ? "detail fill" : "detail"}>
       <nav className="crumbs" aria-label={t("detail.breadcrumb")}>
-        <button type="button" className="link" onClick={onBack}>
+        <button type="button" className="link" onClick={onOpenOverview}>
           {serverName}
+        </button>
+        {production && <span className="tag-prod">{t("server.production")}</span>}
+        <span aria-hidden="true">/</span>
+        <button type="button" className="link" onClick={onBack}>
+          {t("tabs.containers")}
         </button>
         <span aria-hidden="true">/</span>
         {d.compose && (
           <>
-            <span>{d.compose.project}</span>
+            {onOpenStack ? (
+              <button type="button" className="link" onClick={() => onOpenStack(d.compose!.project)}>
+                {d.compose.project}
+              </button>
+            ) : (
+              <span>{d.compose.project}</span>
+            )}
             <span aria-hidden="true">/</span>
           </>
         )}
@@ -160,7 +176,12 @@ export function ContainerDetailView({
         </div>
       )}
 
-      <div className="tabs" role="tablist" aria-label={t("detail.tabsLabel")}>
+      <div
+        className="tabs"
+        role="tablist"
+        aria-label={t("detail.tabsLabel")}
+        onKeyDown={(e) => onTabListKeyDown(e, TABS, tab, setTab)}
+      >
         {TABS.map((x) => (
           <button
             key={x}
@@ -168,6 +189,7 @@ export function ContainerDetailView({
             role="tab"
             className="tab"
             aria-selected={x === tab}
+            tabIndex={x === tab ? 0 : -1}
             onClick={() => setTab(x)}
           >
             {t(`detail.tabs.${x}`)}

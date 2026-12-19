@@ -1,5 +1,5 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "../api/client";
@@ -13,6 +13,7 @@ import type {
 } from "../api/types";
 import { formatBytes } from "../lib/format";
 import { isDangling, isValidImageRef, shortImageId, withDefaultTag } from "../lib/images";
+import { ModalDialog } from "./Modal";
 
 /** What removing needs to know about one row. */
 export interface ImageTarget {
@@ -264,15 +265,6 @@ export function useImageActions({
   };
 }
 
-function useModal() {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dlg = ref.current;
-    if (dlg && !dlg.open) dlg.showModal();
-  }, []);
-  return ref;
-}
-
 function PullDialog({
   initial,
   onCancel,
@@ -284,7 +276,6 @@ function PullDialog({
 }) {
   const { t } = useTranslation();
   const uid = useId();
-  const ref = useModal();
   const [value, setValue] = useState(initial);
   const [touched, setTouched] = useState(false);
   const trimmed = value.trim();
@@ -292,55 +283,16 @@ function PullDialog({
   const showError = touched && trimmed !== "" && !valid;
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("images.pullTitle")}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        setTouched(true);
+        if (valid) onPull(trimmed);
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setTouched(true);
-          if (valid) onPull(trimmed);
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("images.pullTitle")}</h1>
-        </header>
-        <div className="dialog-body">
-          <label className="field">
-            <span>{t("images.pullLabel")}</span>
-            <input
-              className="mono"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              onBlur={() => setTouched(true)}
-              placeholder={t("images.pullPlaceholder")}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoComplete="off"
-              autoFocus
-              aria-invalid={showError || undefined}
-              aria-describedby={`${uid}-help`}
-            />
-            {showError && (
-              <span className="field-error" role="alert">
-                {t("images.pullInvalid")}
-              </span>
-            )}
-          </label>
-          <p id={`${uid}-help`} className="faint small">
-            {valid && !trimmed.includes(":") && !trimmed.includes("@")
-              ? t("images.pullWillTag", { ref: withDefaultTag(trimmed) })
-              : t("images.pullHelp")}
-          </p>
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel}>
             {t("actions.cancel")}
@@ -348,9 +300,36 @@ function PullDialog({
           <button type="submit" className="btn btn-lg btn-primary" disabled={!valid}>
             {t("images.pullSubmit")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      <label className="field">
+        <span>{t("images.pullLabel")}</span>
+        <input
+          className="mono"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onBlur={() => setTouched(true)}
+          placeholder={t("images.pullPlaceholder")}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoFocus
+          aria-invalid={showError || undefined}
+          aria-describedby={`${uid}-help`}
+        />
+        {showError && (
+          <span className="field-error" role="alert">
+            {t("images.pullInvalid")}
+          </span>
+        )}
+      </label>
+      <p id={`${uid}-help`} className="faint small">
+        {valid && !trimmed.includes(":") && !trimmed.includes("@")
+          ? t("images.pullWillTag", { ref: withDefaultTag(trimmed) })
+          : t("images.pullHelp")}
+      </p>
+    </ModalDialog>
   );
 }
 
@@ -368,8 +347,6 @@ function RemoveDialog({
   onConfirm: (force: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const uid = useId();
-  const ref = useModal();
   const [force, setForce] = useState(false);
   const busy = targets.filter((x) => (users.get(x.imageId)?.busy ?? 0) > 0);
   const stopped = targets.filter(
@@ -379,55 +356,15 @@ function RemoveDialog({
   const name = many ? t("images.nImages", { count: targets.length }) : targets[0].label;
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("images.removeTitle", { name })}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        onConfirm(force);
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onConfirm(force);
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("images.removeTitle", { name })}</h1>
-        </header>
-        <div className="dialog-body">
-          {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          <p>{t(many ? "images.removeBodyMany" : "images.removeBody")}</p>
-          {many && (
-            <ul className="confirm-list mono">
-              {targets.slice(0, 8).map((x) => (
-                <li key={x.ref}>{x.label}</li>
-              ))}
-              {targets.length > 8 && (
-                <li className="faint">{t("images.andMore", { count: targets.length - 8 })}</li>
-              )}
-            </ul>
-          )}
-          {busy.length > 0 && (
-            <p className="warn-text">
-              {many
-                ? t("images.inUseRunningMany", { count: busy.length })
-                : t("images.inUseRunning")}
-            </p>
-          )}
-          {stopped.length > 0 && (
-            <div className="checks-col">
-              <label className="check">
-                <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
-                {t("images.force", { count: stopped.length })}
-              </label>
-            </div>
-          )}
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel}>
             {t("actions.cancel")}
@@ -440,9 +377,37 @@ function RemoveDialog({
           >
             {t("actions.verbs.remove")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      <p>{t(many ? "images.removeBodyMany" : "images.removeBody")}</p>
+      {many && (
+        <ul className="confirm-list mono">
+          {targets.slice(0, 8).map((x) => (
+            <li key={x.ref}>{x.label}</li>
+          ))}
+          {targets.length > 8 && (
+            <li className="faint">{t("images.andMore", { count: targets.length - 8 })}</li>
+          )}
+        </ul>
+      )}
+      {busy.length > 0 && (
+        <p className="warn-text">
+          {many
+            ? t("images.inUseRunningMany", { count: busy.length })
+            : t("images.inUseRunning")}
+        </p>
+      )}
+      {stopped.length > 0 && (
+        <div className="checks-col">
+          <label className="check">
+            <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
+            {t("images.force", { count: stopped.length })}
+          </label>
+        </div>
+      )}
+    </ModalDialog>
   );
 }
 
@@ -462,7 +427,6 @@ function PruneDialog({
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
   const uid = useId();
-  const ref = useModal();
   const [all, setAll] = useState(false);
   const unused = images.filter((i) => (i.containers ?? users.get(i.id)?.all.length ?? 0) === 0);
   const picked = all ? unused : unused.filter(isDangling);
@@ -480,51 +444,15 @@ function PruneDialog({
   );
 
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t("images.pruneTitle")}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        onConfirm(all);
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onConfirm(all);
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t("images.pruneTitle")}</h1>
-        </header>
-        <div className="dialog-body">
-          {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          <fieldset className="auth">
-            <legend className="sr-only">{t("images.pruneMode")}</legend>
-            {option(false, t("images.pruneDangling"), unused.filter(isDangling))}
-            {option(true, t("images.pruneAll"), unused)}
-          </fieldset>
-          {all && unused.some((i) => !isDangling(i)) && <p className="warn-text">{t("images.pruneAllWarn")}</p>}
-          <p>
-            {picked.length === 0
-              ? t("images.pruneNothing")
-              : t("images.pruneEstimate", { count: picked.length, size: formatBytes(size, lang) })}
-          </p>
-          {picked.length > 0 && (
-            <ul className="confirm-list mono">
-              {picked.slice(0, 8).map((i) => (
-                <li key={i.id}>{isDangling(i) ? `<none> ${shortImageId(i.id)}` : i.tags.join(", ")}</li>
-              ))}
-              {picked.length > 8 && (
-                <li className="faint">{t("images.andMore", { count: picked.length - 8 })}</li>
-              )}
-            </ul>
-          )}
-          <p className="faint small">{t("images.pruneNote")}</p>
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel}>
             {t("actions.cancel")}
@@ -532,8 +460,32 @@ function PruneDialog({
           <button type="submit" className="btn btn-lg btn-danger" disabled={picked.length === 0} autoFocus>
             {t("images.pruneSubmit")}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      <fieldset className="auth">
+        <legend className="sr-only">{t("images.pruneMode")}</legend>
+        {option(false, t("images.pruneDangling"), unused.filter(isDangling))}
+        {option(true, t("images.pruneAll"), unused)}
+      </fieldset>
+      {all && unused.some((i) => !isDangling(i)) && <p className="warn-text">{t("images.pruneAllWarn")}</p>}
+      <p>
+        {picked.length === 0
+          ? t("images.pruneNothing")
+          : t("images.pruneEstimate", { count: picked.length, size: formatBytes(size, lang) })}
+      </p>
+      {picked.length > 0 && (
+        <ul className="confirm-list mono">
+          {picked.slice(0, 8).map((i) => (
+            <li key={i.id}>{isDangling(i) ? `<none> ${shortImageId(i.id)}` : i.tags.join(", ")}</li>
+          ))}
+          {picked.length > 8 && (
+            <li className="faint">{t("images.andMore", { count: picked.length - 8 })}</li>
+          )}
+        </ul>
+      )}
+      <p className="faint small">{t("images.pruneNote")}</p>
+    </ModalDialog>
   );
 }

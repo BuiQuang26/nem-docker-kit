@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "../api/client";
 import type { CommandError, LogLine, ServerId } from "../api/types";
+import { Select } from "./Select";
 
 const TAILS = [200, 500, 1000, 5000] as const;
 const SINCE = { all: null, "15m": 15 * 60, "1h": 3600, "24h": 86_400 } as const;
@@ -55,6 +56,7 @@ interface Props {
 
 export function LogsPanel({ serverId, containerId, containerName, running }: Props) {
   const { t, i18n } = useTranslation();
+  const uid = useId();
   const lang = i18n.resolvedLanguage ?? "vi";
   const [lines, setLines] = useState<LogLine[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -170,26 +172,29 @@ export function LogsPanel({ serverId, containerId, containerName, running }: Pro
           <span aria-hidden="true" className={follow ? "dot dot-accent" : "dot dot-off"} />
           {t("logs.follow")}
         </button>
-        <label className="inline-field">
-          {t("logs.tail")}
-          <select value={tail} onChange={(e) => setTail(Number(e.target.value))}>
-            {TAILS.map((n) => (
-              <option key={n} value={n}>
-                {t("logs.lines", { count: n })}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="inline-field">
-          {t("logs.since")}
-          <select value={since} onChange={(e) => setSince(e.target.value as Since)}>
-            {(Object.keys(SINCE) as Since[]).map((k) => (
-              <option key={k} value={k}>
-                {t(`logs.sinceOptions.${k}`)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="inline-field">
+          <label htmlFor={`${uid}-tail`}>{t("logs.tail")}</label>
+          <Select
+            id={`${uid}-tail`}
+            variant="sm"
+            value={String(tail)}
+            options={TAILS.map((n) => ({ value: String(n), label: t("logs.lines", { count: n }) }))}
+            onChange={(v) => setTail(Number(v))}
+          />
+        </div>
+        <div className="inline-field">
+          <label htmlFor={`${uid}-since`}>{t("logs.since")}</label>
+          <Select
+            id={`${uid}-since`}
+            variant="sm"
+            value={since}
+            options={(Object.keys(SINCE) as Since[]).map((k) => ({
+              value: k,
+              label: t(`logs.sinceOptions.${k}`),
+            }))}
+            onChange={(v) => setSince(v)}
+          />
+        </div>
         <label className="search logs-search">
           <span className="sr-only">{t("logs.search")}</span>
           <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

@@ -1,10 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "../api/client";
 import type { CommandError, ComposeAction, ComposeProject, ComposeRun, ServerId } from "../api/types";
-import { useModal } from "./VolumeActions";
+import { ModalDialog } from "./Modal";
 
 interface Notice {
   id: number;
@@ -166,37 +166,17 @@ function ConfirmDialog({
   onConfirm: () => void;
 }) {
   const { t } = useTranslation();
-  const uid = useId();
-  const ref = useModal();
   const danger = action === "down" || action === "stop";
   return (
-    <dialog
-      ref={ref}
-      className="dialog dialog-sm"
-      aria-labelledby={`${uid}-title`}
-      onCancel={(e) => {
+    <ModalDialog
+      title={t(`compose.confirmTitle.${action}`, { name: project.name })}
+      onClose={onCancel}
+      onSubmit={(e) => {
         e.preventDefault();
-        onCancel();
+        onConfirm();
       }}
-    >
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onConfirm();
-        }}
-      >
-        <header className="dialog-head">
-          <h1 id={`${uid}-title`}>{t(`compose.confirmTitle.${action}`, { name: project.name })}</h1>
-        </header>
-        <div className="dialog-body">
-          {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
-          <p>{t(`compose.confirmBody.${action}`)}</p>
-          <p className="mono faint small">
-            $ cd {project.workingDir} && {t(`compose.commands.${action}`)}
-          </p>
-        </div>
-        <footer className="dialog-foot">
+      footer={
+        <>
           <span className="spacer" />
           <button type="button" className="btn btn-lg" onClick={onCancel} autoFocus>
             {t("actions.cancel")}
@@ -204,8 +184,14 @@ function ConfirmDialog({
           <button type="submit" className={`btn btn-lg ${danger ? "btn-danger" : "btn-primary"}`}>
             {t(`compose.verbs.${action}`)}
           </button>
-        </footer>
-      </form>
-    </dialog>
+        </>
+      }
+    >
+      {production && <p className="warn-text">{t("actions.productionWarning")}</p>}
+      <p>{t(`compose.confirmBody.${action}`)}</p>
+      <p className="mono faint small">
+        $ cd {project.workingDir} && {t(`compose.commands.${action}`)}
+      </p>
+    </ModalDialog>
   );
 }

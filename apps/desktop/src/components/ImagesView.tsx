@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "../api/client";
@@ -8,6 +8,7 @@ import { formatBytes, formatRelative } from "../lib/format";
 import { type ImageRow, imageRows, isDangling, shortImageId } from "../lib/images";
 import { type ImageTarget, useImageActions } from "./ImageActions";
 import { Icon } from "./Icon";
+import { RowMenu } from "./RowMenu";
 
 type Filter = "all" | "inUse" | "unused" | "dangling";
 const FILTERS: Filter[] = ["all", "inUse", "unused", "dangling"];
@@ -321,106 +322,5 @@ export function ImagesView({ serverId, production, containers, onOpen }: Props) 
       </div>
       {actions.dialogs}
     </>
-  );
-}
-
-interface MenuItem {
-  label: string;
-  danger?: boolean;
-  onClick: () => void;
-}
-
-/** A "⋯" menu, fixed-positioned so a scrolling table cannot clip it. */
-export function RowMenu({ label, items, disabled }: { label: string; items: MenuItem[]; disabled?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<React.CSSProperties>({});
-  const wrap = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-
-  const toggle = () => {
-    if (open) return setOpen(false);
-    const r = button.current!.getBoundingClientRect();
-    const right = window.innerWidth - r.right;
-    const room = window.innerHeight - r.bottom;
-    const needed = items.length * 36 + 16;
-    setPos(
-      room < needed && r.top > room
-        ? { position: "fixed", right, bottom: window.innerHeight - r.top + 6, top: "auto" }
-        : { position: "fixed", right, top: r.bottom + 6 },
-    );
-    setOpen(true);
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: Event) => {
-      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onScroll = (e: Event) => {
-      const t = e.target;
-      if (t === document || (t instanceof Node && t.contains(button.current))) setOpen(false);
-    };
-    const dismiss = () => setOpen(false);
-    document.addEventListener("mousedown", close);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", dismiss);
-    wrap.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-    return () => {
-      document.removeEventListener("mousedown", close);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", dismiss);
-    };
-  }, [open]);
-
-  return (
-    <div
-      className="menu-wrap"
-      ref={wrap}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && open) {
-          e.stopPropagation();
-          setOpen(false);
-          button.current?.focus();
-        }
-        if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-          e.preventDefault();
-          const els = [...(wrap.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-          const i = els.indexOf(document.activeElement as HTMLButtonElement);
-          const next = e.key === "ArrowDown" ? (i + 1) % els.length : (i - 1 + els.length) % els.length;
-          els[next]?.focus();
-        }
-      }}
-    >
-      <button
-        ref={button}
-        type="button"
-        className="btn btn-icon"
-        aria-label={label}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        disabled={disabled}
-        onClick={toggle}
-      >
-        <Icon name="more" size={16} />
-      </button>
-      {open && (
-        <div className="popover menu" role="menu" style={pos}>
-          {items.map((item) => (
-            <button
-              key={item.label}
-              type="button"
-              role="menuitem"
-              className={item.danger ? "danger-item" : undefined}
-              onClick={() => {
-                setOpen(false);
-                item.onClick();
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }

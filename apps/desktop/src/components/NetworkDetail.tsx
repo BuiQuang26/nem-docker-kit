@@ -15,6 +15,7 @@ interface Props {
   /** Id or name. */
   network: string;
   containers: ContainerSummary[] | undefined;
+  onOpenOverview: () => void;
   onBack: () => void;
   onOpenContainer: (id: string) => void;
 }
@@ -25,6 +26,7 @@ export function NetworkDetailView({
   production,
   network,
   containers,
+  onOpenOverview,
   onBack,
   onOpenContainer,
 }: Props) {
@@ -83,9 +85,10 @@ export function NetworkDetailView({
   return (
     <div className="detail">
       <nav className="crumbs" aria-label={t("detail.breadcrumb")}>
-        <button type="button" className="link" onClick={onBack}>
+        <button type="button" className="link" onClick={onOpenOverview}>
           {serverName}
         </button>
+        {production && <span className="tag-prod">{t("server.production")}</span>}
         <span aria-hidden="true">/</span>
         <button type="button" className="link" onClick={onBack}>
           {t("tabs.networks")}

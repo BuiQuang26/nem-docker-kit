@@ -7,7 +7,7 @@ import type { ContainerSummary, ServerId, VolumeSummary } from "../api/types";
 import { formatBytes, formatRelative } from "../lib/format";
 import { shortVolumeName } from "../lib/volumes";
 import { Icon } from "./Icon";
-import { RowMenu } from "./ImagesView";
+import { RowMenu } from "./RowMenu";
 import { useVolumeActions } from "./VolumeActions";
 
 type Filter = "all" | "inUse" | "unused" | "anonymous";
@@ -234,15 +234,15 @@ export function VolumesView({ serverId, production, containers, onOpen }: Props)
                       <th scope="col" aria-sort={ariaSort("name")}>
                         {sortHead("name", t("volumes.cols.name"))}
                       </th>
-                      <th scope="col" style={{ width: "10%" }}>{t("volumes.cols.driver")}</th>
+                      <th scope="col" style={{ width: "74px" }}>{t("volumes.cols.driver")}</th>
                       <th scope="col" style={{ width: "22%" }}>{t("volumes.cols.usedBy")}</th>
-                      <th scope="col" style={{ width: "11%" }} aria-sort={ariaSort("size")}>
+                      <th scope="col" style={{ width: "84px" }} aria-sort={ariaSort("size")}>
                         {sortHead("size", t("volumes.cols.size"))}
                       </th>
-                      <th scope="col" style={{ width: "12%" }} aria-sort={ariaSort("created")}>
+                      <th scope="col" style={{ width: "92px" }} aria-sort={ariaSort("created")}>
                         {sortHead("created", t("volumes.cols.created"))}
                       </th>
-                      <th scope="col" style={{ width: "60px" }}>
+                      <th scope="col" style={{ width: "44px" }}>
                         <span className="sr-only">{t("images.cols.actions")}</span>
                       </th>
                     </tr>

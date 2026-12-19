@@ -5,7 +5,7 @@ import type { ComposeProject, ContainerSummary, ServerId } from "../api/types";
 import { byService, shortPath, summarize, type StackSummary } from "../lib/compose";
 import { COMPOSE_ACTIONS, useComposeActions } from "./ComposeActions";
 import { Icon } from "./Icon";
-import { RowMenu } from "./ImagesView";
+import { RowMenu } from "./RowMenu";
 
 /** A Compose project on the server, with the containers it has now. */
 export interface Stack {
