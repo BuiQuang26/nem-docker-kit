@@ -1,0 +1,43 @@
+/* Design tokens from the UI canvas ("Graphite console"). */
+:root {
+  --bg: #0f1115;
+  --bg-sidebar: #14171c;
+  --surface: #161a20;
+  --surface-2: #1a1e24;
+  --surface-hover: #1d222a;
+  --surface-selected: #222a36;
+  --code-bg: #0b0d11;
+  --border: #2a303a;
+  --border-subtle: #222730;
+  --border-dashed: #3a4250;
+
+  --text: #e6e8eb;
+  --text-2: #c9ced6;
+  --text-muted: #9aa3ae;
+  --text-faint: #8a93a0;
+
+  --accent: #2f6feb;
+  --accent-2: #4c8dff;
+  --accent-soft: #17233a;
+  --accent-text: #a9cdff;
+  --link: #7db4ff;
+
+  --ok: #3fb950;
+  --ok-text: #56d364;
+  --ok-soft: #12281a;
+  --warn: #e3a33b;
+  --warn-text: #f0b357;
+  --warn-soft: #2b2312;
+  --danger: #f47067;
+  --danger-text: #ff8f87;
+  --danger-soft: #3a1d1d;
+  --danger-border: #5a2a2a;
+  --offline: #6b7380;
+
+  --font-ui: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, monospace;
+
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 10px;
+}

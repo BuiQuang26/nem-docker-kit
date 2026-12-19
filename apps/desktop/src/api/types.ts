@@ -1,0 +1,112 @@
+// Mirrors the serde models in crates/nem-core and the payloads of
+// src-tauri/src/commands.rs. Keep both sides in sync (to be generated with
+// ts-rs/specta later).
+
+export type ServerId = string;
+
+export type AuthMethod =
+  | { kind: "agent"; fingerprint: string | null }
+  | { kind: "keyFile"; path: string }
+  | { kind: "password" };
+
+export type TransportPreference = "auto" | "socketForward" | "dialStdio" | "cli";
+export type ActiveTransport = "socketForward" | "dialStdio" | "cli";
+
+export interface ServerProfile {
+  id: ServerId;
+  name: string;
+  group: string;
+  host: string;
+  port: number;
+  user: string;
+  auth: AuthMethod;
+  proxyJump: string | null;
+  transport: TransportPreference;
+  dockerSocket: string;
+  production: boolean;
+  allowSudo: boolean;
+}
+
+export type ConnectionState =
+  | { state: "disconnected" }
+  | { state: "connecting" }
+  | { state: "connected"; latencyMs: number; transport: ActiveTransport }
+  | { state: "reconnecting"; attempt: number }
+  | { state: "failed"; message: string };
+
+export interface ServerInfo {
+  dockerVersion: string;
+  apiVersion: string;
+  os: string;
+  composeVersion: string | null;
+  containersTotal: number;
+  containersRunning: number;
+  images: number;
+}
+
+export interface ServerListItem {
+  profile: ServerProfile;
+  connection: ConnectionState;
+  containerCount: number | null;
+}
+
+export interface ServerOverview {
+  profile: ServerProfile;
+  address: string;
+  connection: ConnectionState;
+  info: ServerInfo | null;
+}
+
+export type ContainerState =
+  | "created"
+  | "running"
+  | "paused"
+  | "restarting"
+  | "removing"
+  | "exited"
+  | "dead"
+  | "unknown";
+
+export interface PortMapping {
+  ip: string | null;
+  privatePort: number;
+  publicPort: number | null;
+  protocol: string;
+}
+
+export interface ComposeRef {
+  project: string;
+  service: string | null;
+  workingDir: string | null;
+}
+
+export interface StatsSnapshot {
+  cpuPercent: number;
+  memUsedBytes: number;
+  memLimitBytes: number;
+}
+
+export interface ContainerSummary {
+  id: string;
+  name: string;
+  image: string;
+  state: ContainerState;
+  status: string;
+  exitCode: number | null;
+  created: number;
+  ports: PortMapping[];
+  compose: ComposeRef | null;
+  stats: StatsSnapshot | null;
+}
+
+export interface ContainerGroup {
+  project: string | null;
+  workingDir: string | null;
+  running: number;
+  containers: ContainerSummary[];
+}
+
+export interface CommandError {
+  code: "notConnected" | "serverNotFound" | "storage" | "docker" | string;
+  message: string;
+}

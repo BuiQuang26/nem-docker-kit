@@ -1,0 +1,10 @@
+[package]
+name = "nem-secrets"
+description = "OS keychain access for SSH passwords and key passphrases."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nem-core.workspace = true
+thiserror.workspace = true

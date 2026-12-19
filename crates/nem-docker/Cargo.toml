@@ -1,0 +1,15 @@
+[package]
+name = "nem-docker"
+description = "Docker Engine API client for NEM Docker Kit (transport-agnostic)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nem-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

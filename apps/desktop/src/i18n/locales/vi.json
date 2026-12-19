@@ -1,0 +1,92 @@
+{
+  "app": { "name": "NEM Docker Kit" },
+  "sidebar": {
+    "label": "Danh sách server",
+    "search": "Tìm hoặc chạy lệnh…",
+    "addServer": "Thêm server",
+    "portForwards": "Port forwarding",
+    "audit": "Nhật ký thao tác",
+    "settings": "Cài đặt",
+    "language": "Ngôn ngữ",
+    "noGroup": "Khác"
+  },
+  "conn": {
+    "connected": "Đã kết nối · {{ms}} ms",
+    "connecting": "Đang kết nối…",
+    "reconnecting": "Đang nối lại",
+    "disconnected": "Ngoại tuyến",
+    "failed": "Lỗi kết nối"
+  },
+  "transport": {
+    "socketForward": "socket forward",
+    "dialStdio": "dial-stdio",
+    "cli": "Docker CLI"
+  },
+  "server": {
+    "production": "PRODUCTION",
+    "terminal": "Terminal SSH",
+    "prune": "Dọn dẹp (prune)",
+    "run": "Chạy container",
+    "connect": "Kết nối",
+    "offlineTitle": "Server đang ngoại tuyến",
+    "offlineBody": "Kết nối để xem container, image và log của {{name}}."
+  },
+  "tabs": {
+    "label": "Tài nguyên",
+    "overview": "Tổng quan",
+    "containers": "Containers",
+    "images": "Images",
+    "volumes": "Volumes",
+    "networks": "Networks",
+    "compose": "Compose",
+    "events": "Sự kiện"
+  },
+  "containers": {
+    "filterLabel": "Lọc container",
+    "filterPlaceholder": "Lọc theo tên, image, port…",
+    "chips": { "all": "Tất cả", "running": "Đang chạy", "stopped": "Đã dừng", "error": "Lỗi" },
+    "groupByCompose": "Nhóm theo Compose",
+    "cols": {
+      "name": "Tên",
+      "status": "Trạng thái",
+      "image": "Image",
+      "ports": "Port",
+      "cpu": "CPU",
+      "ram": "RAM",
+      "created": "Tạo",
+      "actions": "Thao tác"
+    },
+    "standalone": "Không thuộc Compose",
+    "allContainers": "Tất cả container",
+    "groupMeta": "compose · {{dir}} · {{running}}/{{total}} đang chạy",
+    "count_one": "{{count}} container",
+    "count_other": "{{count}} container",
+    "openStack": "Mở stack",
+    "selectAll": "Chọn tất cả",
+    "select": "Chọn {{name}}",
+    "actionsFor": "Thao tác cho {{name}}",
+    "empty": "Không có container nào khớp bộ lọc."
+  },
+  "state": {
+    "running": "Đang chạy",
+    "restarting": "Khởi động lại",
+    "exited": "Thoát ({{code}})",
+    "exitedNoCode": "Đã dừng",
+    "paused": "Tạm dừng",
+    "created": "Mới tạo",
+    "removing": "Đang xoá",
+    "dead": "Hỏng",
+    "unknown": "Không rõ"
+  },
+  "errors": {
+    "notConnected": "Server chưa kết nối.",
+    "serverNotFound": "Không tìm thấy server.",
+    "generic": "Đã có lỗi: {{message}}",
+    "retry": "Thử lại"
+  },
+  "comingSoon": {
+    "title": "Đang phát triển",
+    "body": "Màn hình {{screen}} sẽ có ở các bản tiếp theo."
+  },
+  "loading": "Đang tải…"
+}

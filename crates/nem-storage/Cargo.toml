@@ -1,0 +1,10 @@
+[package]
+name = "nem-storage"
+description = "Local persistence (profiles, settings, audit log) for NEM Docker Kit."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nem-core.workspace = true
+thiserror.workspace = true

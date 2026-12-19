@@ -1,0 +1,92 @@
+{
+  "app": { "name": "NEM Docker Kit" },
+  "sidebar": {
+    "label": "Servers",
+    "search": "Search or run a command…",
+    "addServer": "Add server",
+    "portForwards": "Port forwarding",
+    "audit": "Activity log",
+    "settings": "Settings",
+    "language": "Language",
+    "noGroup": "Other"
+  },
+  "conn": {
+    "connected": "Connected · {{ms}} ms",
+    "connecting": "Connecting…",
+    "reconnecting": "Reconnecting",
+    "disconnected": "Offline",
+    "failed": "Connection failed"
+  },
+  "transport": {
+    "socketForward": "socket forward",
+    "dialStdio": "dial-stdio",
+    "cli": "Docker CLI"
+  },
+  "server": {
+    "production": "PRODUCTION",
+    "terminal": "SSH terminal",
+    "prune": "Prune",
+    "run": "Run container",
+    "connect": "Connect",
+    "offlineTitle": "Server is offline",
+    "offlineBody": "Connect to see the containers, images and logs of {{name}}."
+  },
+  "tabs": {
+    "label": "Resources",
+    "overview": "Overview",
+    "containers": "Containers",
+    "images": "Images",
+    "volumes": "Volumes",
+    "networks": "Networks",
+    "compose": "Compose",
+    "events": "Events"
+  },
+  "containers": {
+    "filterLabel": "Filter containers",
+    "filterPlaceholder": "Filter by name, image, port…",
+    "chips": { "all": "All", "running": "Running", "stopped": "Stopped", "error": "Errors" },
+    "groupByCompose": "Group by Compose",
+    "cols": {
+      "name": "Name",
+      "status": "Status",
+      "image": "Image",
+      "ports": "Ports",
+      "cpu": "CPU",
+      "ram": "RAM",
+      "created": "Created",
+      "actions": "Actions"
+    },
+    "standalone": "Not in Compose",
+    "allContainers": "All containers",
+    "groupMeta": "compose · {{dir}} · {{running}}/{{total}} running",
+    "count_one": "{{count}} container",
+    "count_other": "{{count}} containers",
+    "openStack": "Open stack",
+    "selectAll": "Select all",
+    "select": "Select {{name}}",
+    "actionsFor": "Actions for {{name}}",
+    "empty": "No containers match the filter."
+  },
+  "state": {
+    "running": "Running",
+    "restarting": "Restarting",
+    "exited": "Exited ({{code}})",
+    "exitedNoCode": "Stopped",
+    "paused": "Paused",
+    "created": "Created",
+    "removing": "Removing",
+    "dead": "Dead",
+    "unknown": "Unknown"
+  },
+  "errors": {
+    "notConnected": "Server is not connected.",
+    "serverNotFound": "Server not found.",
+    "generic": "Something went wrong: {{message}}",
+    "retry": "Retry"
+  },
+  "comingSoon": {
+    "title": "In progress",
+    "body": "The {{screen}} screen is coming in a later release."
+  },
+  "loading": "Loading…"
+}

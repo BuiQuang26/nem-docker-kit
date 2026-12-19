@@ -1,0 +1,11 @@
+[package]
+name = "nem-ssh"
+description = "SSH sessions, auth, host keys and tunnels for NEM Docker Kit."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nem-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
