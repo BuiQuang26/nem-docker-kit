@@ -978,5 +978,69 @@
       "tabs": "Đi tới",
       "actions": "Thao tác"
     }
+  },
+  "events": {
+    "live": "Trực tiếp",
+    "pausedBtn": "Tạm dừng",
+    "window": "Khoảng thời gian",
+    "windows": {
+      "15m": "15 phút",
+      "1h": "1 giờ",
+      "6h": "6 giờ",
+      "24h": "24 giờ",
+      "7d": "7 ngày"
+    },
+    "filterLabel": "Lọc sự kiện",
+    "filterPlaceholder": "Lọc theo tên, hành động, image, stack…",
+    "refresh": "Làm mới",
+    "export": "Xuất JSON",
+    "kindLabel": "Lọc theo loại tài nguyên",
+    "kinds": {
+      "all": "Tất cả",
+      "container": "Container",
+      "image": "Image",
+      "volume": "Volume",
+      "network": "Network",
+      "daemon": "Daemon"
+    },
+    "problemsOnly": "Chỉ lỗi & cảnh báo",
+    "includeNoisy": "Hiện exec / attach",
+    "includeNoisyHint": "Bao gồm các sự kiện tần suất cao như exec_create, exec_start, attach, resize",
+    "cols": {
+      "time": "Thời gian",
+      "kind": "Loại",
+      "action": "Hành động",
+      "resource": "Tài nguyên",
+      "details": "Chi tiết",
+      "inspect": "Xem chi tiết"
+    },
+    "toggleDetails": "Đóng/mở chi tiết sự kiện",
+    "openResource": "Mở tài nguyên",
+    "copyId": "Sao chép ID",
+    "copyJson": "Sao chép JSON",
+    "copied": "Đã sao chép",
+    "inspector": {
+      "time": "Thời điểm:",
+      "action": "Hành động:",
+      "actorId": "Actor ID:",
+      "noAttrs": "Sự kiện này không có thuộc tính bổ sung."
+    },
+    "emptyWindow": "Không có sự kiện nào trong khoảng thời gian đã chọn.",
+    "emptyOnlyNoisy_one": "Không có sự kiện vòng đời (start/stop/die/pull…) — đã ẩn {{count}} sự kiện healthcheck / exec.",
+    "emptyOnlyNoisy_other": "Không có sự kiện vòng đời (start/stop/die/pull…) — đã ẩn {{count}} sự kiện healthcheck / exec.",
+    "emptyOnlyNoisyHint": "Docker chỉ lưu 1.000 sự kiện gần nhất trong RAM; khi nhiều container chạy healthcheck định kỳ, các sự kiện cũ có thể bị đẩy ra khỏi bộ đệm.",
+    "showNoisy_one": "Hiện {{count}} sự kiện exec / attach",
+    "showNoisy_other": "Hiện {{count}} sự kiện exec / attach",
+    "emptyFiltered": "Không có sự kiện nào khớp bộ lọc hiện tại.",
+    "clearFilters": "Xoá bộ lọc",
+    "loadError": "Không đọc được danh sách sự kiện từ Docker.",
+    "pollError": "Mất nhịp cập nhật trực tiếp.",
+    "streaming": "Đang theo dõi trực tiếp",
+    "paused": "Đã tạm dừng theo dõi",
+    "countTotal_one": "{{count}} sự kiện",
+    "countTotal_other": "{{count}} sự kiện",
+    "countFiltered": "Hiển thị {{shown}} / {{total}} sự kiện",
+    "truncated": "Đã giới hạn 500 sự kiện mới nhất",
+    "updatedAt": "Cập nhật lúc {{time}}"
   }
 }

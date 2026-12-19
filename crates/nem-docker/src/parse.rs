@@ -351,21 +351,23 @@ pub fn disk_usage_from_json(body: &[u8]) -> Result<DiskUsage, DockerError> {
 #[derive(Debug, Deserialize)]
 struct RawEvent {
     #[serde(rename = "Type", default)]
-    kind: String,
+    kind: Option<String>,
     #[serde(rename = "Action", default)]
-    action: String,
+    action: Option<String>,
     #[serde(rename = "Actor", default)]
-    actor: RawActor,
+    actor: Option<RawActor>,
     #[serde(default)]
     time: i64,
+    #[serde(rename = "timeNano", default)]
+    time_nano: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct RawActor {
     #[serde(rename = "ID", default)]
-    id: String,
+    id: Option<String>,
     #[serde(rename = "Attributes", default)]
-    attributes: BTreeMap<String, String>,
+    attributes: Option<BTreeMap<String, String>>,
 }
 
 /// `GET /events?until=…`: one JSON object per line, oldest first.
@@ -374,20 +376,27 @@ pub fn events_from_json(body: &[u8]) -> Result<Vec<DockerEvent>, DockerError> {
     let mut out = Vec::new();
     for item in serde_json::Deserializer::from_slice(body).into_iter::<RawEvent>() {
         let raw = item?;
-        let mut attrs = raw.actor.attributes;
+        let kind = raw.kind.unwrap_or_default();
+        let action = raw.action.unwrap_or_default();
+        let actor = raw.actor.unwrap_or_default();
+        let actor_id = actor.id.unwrap_or_default();
+        let mut attrs = actor.attributes.unwrap_or_default();
         let name = attrs.remove("name").unwrap_or_else(|| {
-            if raw.kind == "container" {
-                raw.actor.id.chars().take(12).collect()
+            if kind == "container" {
+                actor_id.chars().take(12).collect()
             } else {
-                raw.actor.id.clone()
+                actor_id.clone()
             }
         });
         out.push(DockerEvent {
             time: raw.time,
+            time_nano: raw.time_nano.map(|n| n.to_string()),
             exit_code: attrs.get("exitCode").and_then(|c| c.parse().ok()),
-            kind: raw.kind,
-            action: raw.action,
+            kind,
+            action,
+            actor_id,
             name,
+            attributes: attrs,
         });
     }
     out.reverse();
@@ -588,9 +597,9 @@ mod tests {
     #[test]
     fn parses_event_stream_newest_first() {
         let body = concat!(
-            r#"{"Type":"image","Action":"pull","Actor":{"ID":"nginx:1.27","Attributes":{"name":"nginx"}},"time":100}"#,
+            r#"{"Type":"image","Action":"pull","Actor":{"ID":"nginx:1.27","Attributes":{"name":"nginx"}},"time":100,"timeNano":100000000001}"#,
             "\n",
-            r#"{"Type":"container","Action":"die","Actor":{"ID":"abcdef0123456789","Attributes":{"name":"web","exitCode":"1"}},"time":200}"#,
+            r#"{"Type":"container","Action":"die","Actor":{"ID":"abcdef0123456789","Attributes":{"name":"web","exitCode":"1","image":"nginx:1.27"}},"time":200,"timeNano":200000000002}"#,
             "\n",
             r#"{"Type":"container","Action":"start","Actor":{"ID":"abcdef0123456789","Attributes":{}},"time":300}"#,
             "\n"
@@ -598,9 +607,17 @@ mod tests {
         let events = events_from_json(body.as_bytes()).unwrap();
         assert_eq!(events.len(), 3);
         assert_eq!(events[0].name, "abcdef012345");
+        assert_eq!(events[0].actor_id, "abcdef0123456789");
+        assert_eq!(events[0].time_nano, None);
         assert_eq!(events[1].action, "die");
         assert_eq!(events[1].exit_code, Some(1));
+        assert_eq!(events[1].time_nano.as_deref(), Some("200000000002"));
+        assert_eq!(
+            events[1].attributes.get("image").map(String::as_str),
+            Some("nginx:1.27")
+        );
         assert_eq!(events[2].name, "nginx");
+        assert_eq!(events[2].actor_id, "nginx:1.27");
         assert!(events_from_json(b"").unwrap().is_empty());
     }
 

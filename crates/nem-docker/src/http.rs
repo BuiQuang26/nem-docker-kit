@@ -14,17 +14,18 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use nem_core::{
     ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
-    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
-    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerInfo, VolumeCreate,
-    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
+    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
+    ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
 use crate::{
-    DockerApi, DockerError, LISTED_EVENTS, MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS,
-    STOP_TIMEOUT_SECS, check_container_ref, check_image_ref, check_network_ref, check_volume_name,
-    container, image, network, parse, volume,
+    ALLOWED_EVENT_KINDS, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENTS, MAX_EVENT_WINDOW_SECS,
+    MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, STOP_TIMEOUT_SECS, check_container_ref,
+    check_image_ref, check_network_ref, check_volume_name, container, image, is_noisy_event,
+    network, parse, volume,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -313,6 +314,59 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         Ok(events)
     }
 
+    async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
+        let info = parse::info_from_json(&self.get(&self.versioned("/info").await?).await?)?;
+        let now = parse::unix_from_rfc3339(&info.system_time).ok_or_else(|| {
+            DockerError::Transport(format!("cannot read daemon time {:?}", info.system_time))
+        })?;
+        let since = match query.since {
+            Some(s) => s.clamp(now.saturating_sub(MAX_EVENT_WINDOW_SECS), now),
+            None => {
+                let window = query
+                    .window_secs
+                    .unwrap_or(3600)
+                    .clamp(60, MAX_EVENT_WINDOW_SECS);
+                now.saturating_sub(window)
+            }
+        };
+        let path = match events_kind_filter(&query.kinds) {
+            Some(filters) => {
+                self.versioned(&format!(
+                    "/events?since={since}&until={now}&filters={filters}"
+                ))
+                .await?
+            }
+            None => self
+                .versioned(&format!("/events?since={since}&until={now}"))
+                .await?,
+        };
+        let mut events = parse::events_from_json(&self.get(&path).await?)?;
+        if let Some(after_nano) = query.after_nano.as_deref().and_then(|s| s.parse::<i64>().ok()) {
+            events.retain(|e| {
+                e.time_nano
+                    .as_deref()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .map(|n| n > after_nano)
+                    .unwrap_or(e.time > since)
+            });
+        }
+        let mut hidden_noisy = 0;
+        if !query.include_noisy {
+            let before = events.len();
+            events.retain(|e| !is_noisy_event(&e.action));
+            hidden_noisy = before - events.len();
+        }
+        let limit = query.limit.unwrap_or(MAX_EVENTS).clamp(1, MAX_EVENTS);
+        let truncated = events.len() > limit;
+        events.truncate(limit);
+        Ok(EventsPage {
+            events,
+            server_time: now,
+            truncated,
+            hidden_noisy,
+        })
+    }
+
     async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {
         check_container_ref(id)?;
         let wait = match action {
@@ -598,6 +652,23 @@ fn events_filter() -> String {
     })
     .to_string();
     percent_encode(&json)
+}
+
+/// `{"type":[…]}`, percent-encoded, validated against `ALLOWED_EVENT_KINDS`.
+/// Returns `None` when `kinds` is empty so Docker returns every object type.
+fn events_kind_filter(kinds: &[String]) -> Option<String> {
+    if kinds.is_empty() {
+        return None;
+    }
+    let filtered: Vec<&str> = kinds
+        .iter()
+        .filter_map(|k| ALLOWED_EVENT_KINDS.iter().copied().find(|&a| a == k))
+        .collect();
+    if filtered.is_empty() {
+        return None;
+    }
+    let json = serde_json::json!({ "type": filtered }).to_string();
+    Some(percent_encode(&json))
 }
 
 /// Percent-encodes everything but RFC 3986 unreserved characters.

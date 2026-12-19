@@ -16,6 +16,7 @@ import { ComposeDetailView } from "./components/ComposeDetail";
 import { ComposeView, type Stack } from "./components/ComposeView";
 import { ContainerDetailView } from "./components/ContainerDetail";
 import { ContainersView } from "./components/ContainersView";
+import { EventsView } from "./components/EventsView";
 import { ImageDetailView } from "./components/ImageDetail";
 import { ImagesView } from "./components/ImagesView";
 import { NetworkDetailView } from "./components/NetworkDetail";
@@ -374,6 +375,19 @@ export function App() {
                 onOpen={setOpenStack}
               />
             )
+          ) : tab === "events" && overview.data ? (
+            <EventsView
+              key={overview.data.profile.id}
+              serverId={overview.data.profile.id}
+              serverName={overview.data.profile.name}
+              containers={groups.data?.flatMap((g) => g.containers)}
+              volumes={volumes.data}
+              networks={networks.data}
+              onOpenContainer={showContainer}
+              onOpenImage={showImage}
+              onOpenVolume={showVolume}
+              onOpenNetwork={showNetwork}
+            />
           ) : tab !== "containers" ? (
             <div className="empty">
               <h2>{t("comingSoon.title")}</h2>

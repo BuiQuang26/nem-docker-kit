@@ -3,10 +3,11 @@
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
     ComposeSaved, ConnectionState, ContainerAction, ContainerDetail, ContainerGroup,
-    ContainerStats, DiskUsage, DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
-    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
-    NetworksRemoved, PullResult, ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail,
-    VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose, is_valid_volume_name,
+    ContainerStats, DiskUsage, DockerEvent, EventsPage, EventsQuery, HostStats, ImageDetail,
+    ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
+    NetworkSummary, NetworksRemoved, PullResult, ServerId, ServerInfo, ServerProfile, VolumeCreate,
+    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose,
+    is_valid_volume_name,
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
@@ -88,6 +89,15 @@ pub async fn recent_events(
     server_id: ServerId,
 ) -> Result<Vec<DockerEvent>, CommandError> {
     recent_events_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn list_events(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    query: EventsQuery,
+) -> Result<EventsPage, CommandError> {
+    list_events_impl(&state, &server_id, query).await
 }
 
 #[tauri::command]
@@ -902,6 +912,15 @@ async fn recent_events_impl(
         .await?)
 }
 
+async fn list_events_impl(
+    state: &AppState,
+    id: &ServerId,
+    query: EventsQuery,
+) -> Result<EventsPage, CommandError> {
+    state.profile(id)?;
+    Ok(state.backend(id).await?.list_events(&query).await?)
+}
+
 async fn container_action_impl(
     state: &AppState,
     id: &ServerId,
@@ -989,6 +1008,32 @@ mod tests {
             events.windows(2).all(|w| w[0].time >= w[1].time),
             "newest first"
         );
+        let page = list_events_impl(
+            &state,
+            &id,
+            EventsQuery {
+                window_secs: Some(48 * 3600),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(page.events.len() >= events.len());
+        assert!(page.events.iter().any(|e| e.kind == "network"));
+        assert!(page.events.iter().any(|e| e.kind == "volume"));
+        let only_volumes = list_events_impl(
+            &state,
+            &id,
+            EventsQuery {
+                window_secs: Some(48 * 3600),
+                kinds: vec!["volume".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!only_volumes.events.is_empty());
+        assert!(only_volumes.events.iter().all(|e| e.kind == "volume"));
         let host = host_stats_impl(&state, &id).await.unwrap();
         assert_eq!(host.cpu_percent, Some(34.0));
     }

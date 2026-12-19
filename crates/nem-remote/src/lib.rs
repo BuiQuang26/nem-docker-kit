@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 
 use nem_core::{
     ActiveTransport, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
-    DockerEvent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
-    ServerInfo, ServerProfile, TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary,
-    VolumeUsage, VolumesRemoved,
+    DockerEvent, EventsPage, EventsQuery, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
+    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
+    NetworksRemoved, PullResult, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
+    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
 use tokio::sync::{Mutex, OnceCell};
@@ -177,6 +177,10 @@ impl DockerApi for RemoteHost {
 
     async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
         self.docker.recent_events(limit).await
+    }
+
+    async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
+        self.docker.list_events(query).await
     }
 
     async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {

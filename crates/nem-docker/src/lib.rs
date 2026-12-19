@@ -23,9 +23,9 @@ use std::future::Future;
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
     ComposeSaved, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
-    DockerEvent, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect,
-    NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerInfo,
-    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    DockerEvent, EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
+    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
+    PullResult, ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -125,6 +125,12 @@ pub trait DockerApi: Send + Sync {
         &self,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<DockerEvent>, DockerError>> + Send;
+
+    /// `GET /events` over a bounded window or incremental cursor, newest first.
+    fn list_events(
+        &self,
+        query: &EventsQuery,
+    ) -> impl Future<Output = Result<EventsPage, DockerError>> + Send;
 
     /// `POST /containers/{id}/<action>`. Starting a running container (or
     /// stopping a stopped one) is not an error.
@@ -322,6 +328,36 @@ pub fn check_container_ref(id: &str) -> Result<(), DockerError> {
             message: format!("invalid container id {id:?}"),
         })
     }
+}
+
+/// Most events one `list_events` call returns, whatever `limit` asked for.
+pub const MAX_EVENTS: usize = 500;
+
+/// Longest lookback window allowed for `list_events` (7 days).
+pub const MAX_EVENT_WINDOW_SECS: i64 = 7 * 24 * 3600;
+
+/// Default Docker event object types when `EventsQuery::kinds` is empty.
+pub const ALL_EVENT_KINDS: &[&str] = &["container", "image", "volume", "network", "daemon"];
+
+/// All Docker event object types accepted in `EventsQuery::kinds`.
+pub const ALLOWED_EVENT_KINDS: &[&str] = &[
+    "container",
+    "image",
+    "volume",
+    "network",
+    "daemon",
+    "plugin",
+    "service",
+    "node",
+    "secret",
+    "config",
+    "builder",
+];
+
+/// High-frequency plumbing actions omitted unless `include_noisy` is set.
+pub fn is_noisy_event(action: &str) -> bool {
+    action.starts_with("exec_")
+        || matches!(action, "attach" | "detach" | "resize" | "top" | "copy")
 }
 
 /// Event actions worth listing on the Overview screen. `kill`, `stop`,

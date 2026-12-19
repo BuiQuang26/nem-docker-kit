@@ -13,6 +13,9 @@ const paths = {
   eyeOff: "M3 3l18 18M10.6 10.6a3 3 0 0 0 4.2 4.2M9.9 5.2A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-4.1 5.1M6.6 6.6A17.7 17.7 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6",
   chevronDown: "m6 9 6 6 6-6",
   check: "M5 13l4 4L19 7",
+  refresh: "M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5",
+  download: "M12 3v12m0 0-4-4m4 4 4-4M4 19h16",
+  copy: "M9 9h10v10H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
 } as const;
 
 export function Icon({ name, size = 14 }: { name: keyof typeof paths; size?: number }) {

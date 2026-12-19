@@ -6,10 +6,11 @@ use std::time::Instant;
 use nem_core::{
     ActiveTransport, AuthMethod, ComposeAction, ComposeCheck, ComposeFile, ComposeProject,
     ComposeRun, ComposeSave, ComposeSaved, ConnectionState, ContainerAction, ContainerDetail,
-    ContainerStats, ContainerSummary, DiskUsage, DockerEvent, HostStats, ImageDetail, ImageSummary,
-    ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
-    NetworkSummary, NetworksRemoved, PullResult, ServerId, ServerInfo, ServerProfile,
-    TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ContainerStats, ContainerSummary, DiskUsage, DockerEvent, EventsPage, EventsQuery, HostStats,
+    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerId, ServerInfo,
+    ServerProfile, TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage,
+    VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
 use nem_docker::{ComposeApi, DockerApi, DockerError};
@@ -64,6 +65,13 @@ impl Backend {
         match self {
             Self::Mock(m) => m.recent_events(limit).await,
             Self::Remote(r) => r.recent_events(limit).await,
+        }
+    }
+
+    pub async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
+        match self {
+            Self::Mock(m) => m.list_events(query).await,
+            Self::Remote(r) => r.list_events(query).await,
         }
     }
 

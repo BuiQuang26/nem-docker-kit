@@ -21,6 +21,8 @@ import type {
   ContainerSummary,
   DiskUsage,
   DockerEvent,
+  EventsPage,
+  EventsQuery,
   HostStats,
   ImageDetail,
   ImageLayer,
@@ -255,21 +257,229 @@ const apiDisk: DiskUsage = {
   buildCache: { count: 64, size: 3650 * MB, reclaimable: 3650 * MB },
 };
 
-const ev = (ago: number, kind: string, action: string, name: string, exitCode: number | null = null): DockerEvent => ({
-  time: now() - ago,
-  kind,
-  action,
-  name,
-  exitCode,
-});
+const containerIdOf = (name: string) => name.padEnd(64, "0").replace(/[^0-9a-f]/g, "a").slice(0, 64);
+
+const ev = (
+  ago: number,
+  kind: string,
+  action: string,
+  name: string,
+  opts: {
+    actorId?: string;
+    exitCode?: number | null;
+    attributes?: Record<string, string>;
+  } = {},
+): DockerEvent => {
+  const time = now() - ago;
+  const exitCode = opts.exitCode ?? null;
+  const attributes: Record<string, string> = { ...(opts.attributes ?? {}) };
+  if (exitCode != null) attributes.exitCode = String(exitCode);
+  return {
+    time,
+    timeNano: `${time}000000000`,
+    kind,
+    action,
+    actorId: opts.actorId ?? (kind === "container" ? containerIdOf(name) : name),
+    name,
+    exitCode,
+    attributes,
+  };
+};
 
 const apiEvents = (): DockerEvent[] => [
-  ev(8, "container", "restart", "shop-api-nginx-1"),
-  ev(70, "container", "die", "shop-api-nginx-1", 1),
-  ev(23 * 60, "image", "pull", "nginx:1.27"),
-  ev(6 * 3600, "container", "die", "backup-nightly", 1),
-  ev(DAY + 3600, "container", "start", "monitoring-grafana-1"),
+  ev(8, "container", "restart", "shop-api-nginx-1", {
+    attributes: {
+      image: "nginx:1.27",
+      "com.docker.compose.project": "shop-api",
+      "com.docker.compose.service": "nginx",
+    },
+  }),
+  ev(70, "container", "die", "shop-api-nginx-1", {
+    exitCode: 1,
+    attributes: {
+      image: "nginx:1.27",
+      "com.docker.compose.project": "shop-api",
+      "com.docker.compose.service": "nginx",
+    },
+  }),
+  ev(74, "container", "health_status: unhealthy", "shop-api-nginx-1", {
+    attributes: {
+      image: "nginx:1.27",
+      "com.docker.compose.project": "shop-api",
+      "com.docker.compose.service": "nginx",
+    },
+  }),
+  ev(4 * 60, "container", "exec_start: /bin/sh -c wget -qO- http://127.0.0.1/health", "shop-api-api-1", {
+    attributes: {
+      image: "ghcr.io/nem/shop-api:1.8.2",
+      "com.docker.compose.project": "shop-api",
+      "com.docker.compose.service": "api",
+    },
+  }),
+  ev(23 * 60, "image", "pull", "nginx:1.27", {
+    actorId: "nginx:1.27",
+  }),
+  ev(38 * 60, "network", "connect", "shop-api_default", {
+    actorId: fakeHex("net:shop-api_default"),
+    attributes: {
+      container: "shop-api-worker-1",
+      type: "bridge",
+    },
+  }),
+  ev(52 * 60, "volume", "mount", "shop-api_uploads", {
+    actorId: "shop-api_uploads",
+    attributes: {
+      container: "shop-api-api-1",
+      destination: "/app/uploads",
+      driver: "local",
+      "read/write": "true",
+    },
+  }),
+  ev(2 * 3600, "container", "oom", "shop-api-worker-1", {
+    attributes: {
+      image: "ghcr.io/nem/shop-api:1.8.2",
+      "com.docker.compose.project": "shop-api",
+      "com.docker.compose.service": "worker",
+    },
+  }),
+  ev(4 * 3600, "container", "health_status: healthy", "shop-api-redis-1", {
+    attributes: {
+      image: "redis:7.4-alpine",
+      "com.docker.compose.project": "shop-api",
+      "com.docker.compose.service": "redis",
+    },
+  }),
+  ev(6 * 3600, "container", "die", "backup-nightly", {
+    exitCode: 1,
+    attributes: {
+      image: "alpine:3.20",
+    },
+  }),
+  ev(14 * 3600, "network", "create", "proxy", {
+    actorId: fakeHex("net:proxy"),
+    attributes: {
+      type: "bridge",
+    },
+  }),
+  ev(18 * 3600, "volume", "create", "shop-api_redis-data", {
+    actorId: "shop-api_redis-data",
+    attributes: {
+      driver: "local",
+    },
+  }),
+  ev(DAY + 3600, "container", "start", "monitoring-grafana-1", {
+    attributes: {
+      image: "grafana/grafana:11.2",
+      "com.docker.compose.project": "monitoring",
+      "com.docker.compose.service": "grafana",
+    },
+  }),
+  ev(DAY + 2 * 3600, "daemon", "reload", "dockerd", {
+    actorId: "dockerd",
+    attributes: {
+      "max-concurrent-downloads": "3",
+      "log-driver": "json-file",
+    },
+  }),
 ];
+
+const eventStore: Record<string, DockerEvent[]> = {};
+
+function eventsOf(id: string): DockerEvent[] {
+  eventStore[id] ??=
+    id === "prod-api-01"
+      ? apiEvents()
+      : (hosts[id]?.containers ?? []).map((ct, idx) =>
+          ev((idx + 1) * 1800, "container", "start", ct.name, {
+            actorId: ct.id,
+            attributes: { image: ct.image },
+          }),
+        );
+  return eventStore[id];
+}
+
+function recordMockEvent(
+  serverId: string,
+  kind: string,
+  action: string,
+  name: string,
+  opts: { actorId?: string; exitCode?: number | null; attributes?: Record<string, string> } = {},
+) {
+  const t = now();
+  const exitCode = opts.exitCode ?? null;
+  const attributes: Record<string, string> = { ...(opts.attributes ?? {}) };
+  if (exitCode != null) attributes.exitCode = String(exitCode);
+  const item: DockerEvent = {
+    time: t,
+    timeNano: `${Date.now()}000000`,
+    kind,
+    action,
+    actorId: opts.actorId ?? name,
+    name,
+    exitCode,
+    attributes,
+  };
+  const list = eventsOf(serverId);
+  list.unshift(item);
+  if (list.length > 500) list.length = 500;
+}
+
+const OVERVIEW_EVENTS = new Set([
+  "create",
+  "start",
+  "restart",
+  "die",
+  "oom",
+  "health_status",
+  "pause",
+  "unpause",
+  "destroy",
+  "pull",
+  "delete",
+]);
+
+function isNoisyEvent(action: string): boolean {
+  return (
+    action.startsWith("exec_") ||
+    action === "attach" ||
+    action === "detach" ||
+    action === "resize" ||
+    action === "top" ||
+    action === "copy"
+  );
+}
+
+function listMockEvents(serverId: string, query: EventsQuery = {}): EventsPage {
+  const current = now();
+  const maxWin = 7 * DAY;
+  const since =
+    query.since != null
+      ? Math.max(current - maxWin, Math.min(query.since, current))
+      : current - Math.max(60, Math.min(query.windowSecs ?? 3600, maxWin));
+  const kinds =
+    query.kinds && query.kinds.length > 0
+      ? new Set(query.kinds)
+      : new Set(["container", "image", "volume", "network", "daemon"]);
+  const limit = Math.max(1, Math.min(query.limit ?? 500, 500));
+  const base = eventsOf(serverId)
+    .filter((e) => e.time >= since && e.time <= current)
+    .filter((e) => kinds.has(e.kind))
+    .filter((e) =>
+      query.afterNano == null
+        ? true
+        : e.timeNano != null
+          ? BigInt(e.timeNano) > BigInt(query.afterNano)
+          : e.time > since,
+    );
+  const matched = query.includeNoisy ? base : base.filter((e) => !isNoisyEvent(e.action));
+  const hiddenNoisy = base.length - matched.length;
+  return {
+    events: matched.slice(0, limit).map((e) => ({ ...e, attributes: { ...e.attributes } })),
+    serverTime: current,
+    truncated: matched.length > limit,
+    hiddenNoisy,
+  };
+}
 
 /** CPU wanders a little on each poll so the meter visibly updates. */
 function hostStats(id: string): HostStats {
@@ -1276,6 +1486,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "list_images":
     case "disk_usage":
     case "recent_events":
+    case "list_events":
     case "host_stats": {
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (!hosts[p.id] || connections[p.id]?.state !== "connected")
@@ -1285,7 +1496,18 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         await new Promise((r) => setTimeout(r, 600)); // /system/df is slow
         return diskOf(p.id) as T;
       }
-      if (cmd === "recent_events") return (p.id === "prod-api-01" ? apiEvents() : []) as T;
+      if (cmd === "recent_events") {
+        return eventsOf(p.id)
+          .filter(
+            (e) =>
+              (e.kind === "container" || e.kind === "image") &&
+              (OVERVIEW_EVENTS.has(e.action) || e.action.startsWith("health_status")),
+          )
+          .slice(0, 12) as T;
+      }
+      if (cmd === "list_events") {
+        return listMockEvents(p.id, (args?.query as EventsQuery | undefined) ?? {}) as T;
+      }
       return hostStats(p.id) as T;
     }
     case "inspect_image":
@@ -1401,6 +1623,19 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           throw fail("dockerNotFound", `network ${gone.name} not found`);
         actOn(target, action);
         host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
+        recordMockEvent(p.id, "container", action, target.name, {
+          actorId: target.id,
+          exitCode: target.exitCode,
+          attributes: {
+            image: target.image,
+            ...(target.compose
+              ? {
+                  "com.docker.compose.project": target.compose.project,
+                  ...(target.compose.service ? { "com.docker.compose.service": target.compose.service } : {}),
+                }
+              : {}),
+          },
+        });
         return undefined as T;
       }
       if (cmd === "remove_container") {
@@ -1416,6 +1651,10 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         }
         host.info.containersTotal = host.containers.length;
         host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
+        recordMockEvent(p.id, "container", "destroy", target.name, {
+          actorId: target.id,
+          attributes: { image: target.image },
+        });
         return undefined as T;
       }
       if (cmd === "inspect_container") return inspectOf(target, networkStoreOf(p.id)) as T;

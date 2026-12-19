@@ -9,16 +9,17 @@ use nem_core::{
     BACKUP_DIR, ComposeAction, ComposeCheck, ComposeFile, ComposeFileKind, ComposeProject,
     ComposeRef, ComposeRun, ComposeSave, ComposeSaved, ContainerAction, ContainerDetail,
     ContainerNetwork, ContainerState, ContainerStats, ContainerSummary, DiskPart, DiskUsage,
-    DockerEvent, FsUsage, HostStats, ImageDetail, ImageLayer, ImageSummary, ImagesRemoved,
-    IpamPool, LogLine, LogStream, LogsQuery, NetworkAttachment, NetworkConnect, NetworkCreate,
-    NetworkDetail, NetworkEndpoint, NetworkFields, NetworkSummary, NetworksRemoved, PortMapping,
-    PullResult, ServerInfo, StatsSnapshot, VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary,
-    VolumeUsage, VolumesRemoved,
+    DockerEvent, EventsPage, EventsQuery, FsUsage, HostStats, ImageDetail, ImageLayer,
+    ImageSummary, ImagesRemoved, IpamPool, LogLine, LogStream, LogsQuery, NetworkAttachment,
+    NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint, NetworkFields, NetworkSummary,
+    NetworksRemoved, PortMapping, PullResult, ServerInfo, StatsSnapshot, VolumeCreate,
+    VolumeDetail, VolumeMount, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
 use crate::{
-    ComposeApi, ComposeError, DockerApi, DockerError, MAX_LOG_LINES, check_compose_target,
-    check_container_ref, check_image_ref, check_network_ref, check_volume_name,
+    ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENTS,
+    MAX_EVENT_WINDOW_SECS, MAX_LOG_LINES, check_compose_target, check_container_ref,
+    check_image_ref, check_network_ref, check_volume_name, is_noisy_event,
 };
 
 const MB: u64 = 1024 * 1024;
@@ -36,7 +37,7 @@ pub struct MockDocker {
     networks: Arc<Mutex<Vec<MockNetwork>>>,
     compose: Arc<Mutex<MockCompose>>,
     disk: DiskUsage,
-    events: Vec<DockerEvent>,
+    events: Arc<Mutex<Vec<DockerEvent>>>,
     host: HostStats,
 }
 
@@ -63,7 +64,38 @@ impl MockDocker {
             networks: Arc::new(Mutex::new(MockNetwork::predefined())),
             compose: Arc::new(Mutex::new(MockCompose::default())),
             disk: DiskUsage::default(),
-            events: Vec::new(),
+            events: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn record_event(
+        &self,
+        kind: &str,
+        action: &str,
+        actor_id: impl Into<String>,
+        name: impl Into<String>,
+        exit_code: Option<i32>,
+        attributes: BTreeMap<String, String>,
+    ) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0);
+        let time = nanos / 1_000_000_000;
+        let ev = DockerEvent {
+            time,
+            time_nano: Some(nanos.to_string()),
+            kind: kind.into(),
+            action: action.into(),
+            actor_id: actor_id.into(),
+            name: name.into(),
+            exit_code,
+            attributes,
+        };
+        let mut events = self.events.lock().unwrap();
+        events.insert(0, ev);
+        if events.len() > MAX_EVENTS {
+            events.truncate(MAX_EVENTS);
         }
     }
 
@@ -383,24 +415,149 @@ impl MockDocker {
                 reclaimable: 3_650 * MB,
             },
         };
-        let ev = |ago: i64, kind: &str, action: &str, name: &str, exit_code| DockerEvent {
-            time: now - ago,
-            kind: kind.into(),
-            action: action.into(),
-            name: name.into(),
-            exit_code,
+        let ev = |ago: i64,
+                  kind: &str,
+                  action: &str,
+                  actor_id: String,
+                  name: &str,
+                  exit_code: Option<i32>,
+                  attrs: &[(&str, &str)]| {
+            let t = now - ago;
+            let mut attributes: BTreeMap<String, String> = attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            if let Some(code) = exit_code {
+                attributes.insert("exitCode".into(), code.to_string());
+            }
+            DockerEvent {
+                time: t,
+                time_nano: Some((t * 1_000_000_000).to_string()),
+                kind: kind.into(),
+                action: action.into(),
+                actor_id,
+                name: name.into(),
+                exit_code,
+                attributes,
+            }
         };
-        host.events = vec![
-            ev(8, "container", "restart", "shop-api-nginx-1", None),
-            ev(70, "container", "die", "shop-api-nginx-1", Some(1)),
-            ev(23 * 60, "image", "pull", "nginx:1.27", None),
-            ev(6 * HOUR, "container", "die", "backup-nightly", Some(1)),
+        *host.events.lock().unwrap() = vec![
+            ev(
+                8,
+                "container",
+                "restart",
+                fake_id("shop-api-nginx-1"),
+                "shop-api-nginx-1",
+                None,
+                &[
+                    ("image", "nginx:1.27"),
+                    ("com.docker.compose.project", "shop-api"),
+                    ("com.docker.compose.service", "nginx"),
+                ],
+            ),
+            ev(
+                70,
+                "container",
+                "die",
+                fake_id("shop-api-nginx-1"),
+                "shop-api-nginx-1",
+                Some(1),
+                &[
+                    ("image", "nginx:1.27"),
+                    ("com.docker.compose.project", "shop-api"),
+                    ("com.docker.compose.service", "nginx"),
+                ],
+            ),
+            ev(
+                72,
+                "container",
+                "health_status: unhealthy",
+                fake_id("shop-api-nginx-1"),
+                "shop-api-nginx-1",
+                None,
+                &[
+                    ("image", "nginx:1.27"),
+                    ("com.docker.compose.project", "shop-api"),
+                    ("com.docker.compose.service", "nginx"),
+                ],
+            ),
+            ev(
+                23 * 60,
+                "image",
+                "pull",
+                "nginx:1.27".into(),
+                "nginx:1.27",
+                None,
+                &[],
+            ),
+            ev(
+                45 * 60,
+                "network",
+                "connect",
+                fake_id("net:shop-api_default"),
+                "shop-api_default",
+                None,
+                &[
+                    ("container", "shop-api-worker-1"),
+                    ("type", "bridge"),
+                ],
+            ),
+            ev(
+                2 * HOUR,
+                "volume",
+                "mount",
+                "shop-api_pgdata".into(),
+                "shop-api_pgdata",
+                None,
+                &[
+                    ("container", "shop-api-postgres-1"),
+                    ("destination", "/var/lib/postgresql/data"),
+                    ("read/write", "true"),
+                ],
+            ),
+            ev(
+                6 * HOUR,
+                "container",
+                "die",
+                fake_id("backup-nightly"),
+                "backup-nightly",
+                Some(1),
+                &[("image", "alpine:3.20")],
+            ),
+            ev(
+                8 * HOUR,
+                "container",
+                "oom",
+                fake_id("shop-api-worker-1"),
+                "shop-api-worker-1",
+                None,
+                &[
+                    ("image", "ghcr.io/nem/shop-api:2.4.1"),
+                    ("com.docker.compose.project", "shop-api"),
+                    ("com.docker.compose.service", "worker"),
+                ],
+            ),
             ev(
                 DAY + HOUR,
                 "container",
                 "start",
+                fake_id("monitoring-grafana-1"),
                 "monitoring-grafana-1",
                 None,
+                &[
+                    ("image", "grafana/grafana:11.1"),
+                    ("com.docker.compose.project", "monitoring"),
+                    ("com.docker.compose.service", "grafana"),
+                ],
+            ),
+            ev(
+                DAY + 2 * HOUR,
+                "daemon",
+                "reload",
+                "dockerd".into(),
+                "dockerd",
+                None,
+                &[("max-concurrent-downloads", "3")],
             ),
         ];
         host.host = HostStats {
@@ -864,7 +1021,71 @@ impl DockerApi for MockDocker {
     }
 
     async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
-        Ok(self.events.iter().take(limit).cloned().collect())
+        let events = self.events.lock().unwrap();
+        Ok(events
+            .iter()
+            .filter(|e| {
+                (e.kind == "container" || e.kind == "image")
+                    && (LISTED_EVENTS.contains(&e.action.as_str())
+                        || e.action.starts_with("health_status"))
+            })
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
+        let now = now();
+        let since = match query.since {
+            Some(s) => s.clamp(now.saturating_sub(MAX_EVENT_WINDOW_SECS), now),
+            None => {
+                let window = query
+                    .window_secs
+                    .unwrap_or(3600)
+                    .clamp(60, MAX_EVENT_WINDOW_SECS);
+                now.saturating_sub(window)
+            }
+        };
+        let allowed_kinds: Vec<&str> = if query.kinds.is_empty() {
+            ALL_EVENT_KINDS.to_vec()
+        } else {
+            query.kinds.iter().map(String::as_str).collect()
+        };
+        let after_nano = query
+            .after_nano
+            .as_deref()
+            .and_then(|s| s.parse::<i64>().ok());
+        let events = self.events.lock().unwrap();
+        let mut out: Vec<DockerEvent> = events
+            .iter()
+            .filter(|e| e.time >= since && e.time <= now)
+            .filter(|e| allowed_kinds.contains(&e.kind.as_str()))
+            .filter(|e| {
+                after_nano.is_none_or(|after| {
+                    e.time_nano
+                        .as_deref()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .map(|n| n > after)
+                        .unwrap_or(e.time > since)
+                })
+            })
+            .cloned()
+            .collect();
+        let mut hidden_noisy = 0;
+        if !query.include_noisy {
+            let before = out.len();
+            out.retain(|e| !is_noisy_event(&e.action));
+            hidden_noisy = before - out.len();
+        }
+        let limit = query.limit.unwrap_or(MAX_EVENTS).clamp(1, MAX_EVENTS);
+        let truncated = out.len() > limit;
+        out.truncate(limit);
+        Ok(EventsPage {
+            events: out,
+            server_time: now,
+            truncated,
+            hidden_noisy,
+        })
     }
 
     async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {
@@ -922,6 +1143,23 @@ impl DockerApi for MockDocker {
             if state != Running {
                 c.stats = None;
             }
+            let mut attrs = BTreeMap::new();
+            attrs.insert("image".into(), c.image.clone());
+            if let Some(comp) = &c.compose {
+                attrs.insert("com.docker.compose.project".into(), comp.project.clone());
+                if let Some(svc) = &comp.service {
+                    attrs.insert("com.docker.compose.service".into(), svc.clone());
+                }
+            }
+            if let Some(code) = c.exit_code {
+                attrs.insert("exitCode".into(), code.to_string());
+            }
+            let cid = c.id.clone();
+            let cname = c.name.clone();
+            let code = c.exit_code;
+            drop(list);
+            self.record_event("container", action.api_name(), cid, cname, code, attrs);
+            return Ok(());
         }
         Ok(())
     }

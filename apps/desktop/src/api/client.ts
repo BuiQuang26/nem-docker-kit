@@ -16,6 +16,8 @@ import type {
   ContainerStats,
   DiskUsage,
   DockerEvent,
+  EventsPage,
+  EventsQuery,
   HostStats,
   ImageDetail,
   ImageSummary,
@@ -59,6 +61,8 @@ export const api = {
   listImages: (serverId: ServerId) => call<ImageSummary[]>("list_images", { serverId }),
   diskUsage: (serverId: ServerId) => call<DiskUsage>("disk_usage", { serverId }),
   recentEvents: (serverId: ServerId) => call<DockerEvent[]>("recent_events", { serverId }),
+  listEvents: (serverId: ServerId, query: EventsQuery) =>
+    call<EventsPage>("list_events", { serverId, query }),
   hostStats: (serverId: ServerId) => call<HostStats>("host_stats", { serverId }),
   containerAction: (serverId: ServerId, containerId: string, action: ContainerAction) =>
     call<void>("container_action", { serverId, containerId, action }),

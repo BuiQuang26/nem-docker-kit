@@ -13,6 +13,7 @@ import type {
   ImageSummary,
   ServerOverview,
 } from "../api/types";
+import { eventTone } from "../lib/events";
 import { formatBytes } from "../lib/format";
 import { isError } from "./ContainersView";
 import type { Tab } from "./ResourceTabs";
@@ -453,13 +454,6 @@ function ComposeSection({
 
 // ---------- events ----------
 
-function eventTone(e: DockerEvent): "danger" | "warn" | null {
-  if (e.action === "oom" || e.action.includes("unhealthy")) return "danger";
-  if (e.action === "die" && e.exitCode != null && e.exitCode !== 0) return "danger";
-  if (e.action === "restart") return "warn";
-  return null;
-}
-
 function EventsSection({
   events,
   error,
@@ -505,7 +499,7 @@ function EventsSection({
                   {eventTime(e.time, i18n.language, t("overview.yesterday"))}
                 </time>
                 <span className="event-text">
-                  <strong className={tone ? `${tone}-text` : undefined}>{e.action}</strong>{" "}
+                  <strong className={tone === "danger" || tone === "warn" ? `${tone}-text` : undefined}>{e.action}</strong>{" "}
                   <span className="ellipsis" title={e.name}>
                     {e.name}
                   </span>

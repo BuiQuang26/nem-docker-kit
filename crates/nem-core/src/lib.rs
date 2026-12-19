@@ -27,7 +27,9 @@ pub use detail::{
     ContainerAction, ContainerDetail, ContainerStats, LogLine, LogStream, LogsQuery, MountInfo,
     NetworkAttachment, is_valid_container_ref,
 };
-pub use host::{DiskPart, DiskUsage, DockerEvent, FsUsage, HostStats, ImageSummary};
+pub use host::{
+    DiskPart, DiskUsage, DockerEvent, EventsPage, EventsQuery, FsUsage, HostStats, ImageSummary,
+};
 pub use image::{
     ImageDetail, ImageLayer, ImagesRemoved, PullResult, is_valid_image_ref, with_default_tag,
 };

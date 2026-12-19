@@ -220,10 +220,29 @@ export interface DiskUsage {
 
 export interface DockerEvent {
   time: number;
+  timeNano: string | null;
   kind: string;
   action: string;
+  actorId: string;
   name: string;
   exitCode: number | null;
+  attributes: Record<string, string>;
+}
+
+export interface EventsQuery {
+  windowSecs?: number | null;
+  since?: number | null;
+  afterNano?: string | null;
+  kinds?: string[];
+  includeNoisy?: boolean;
+  limit?: number | null;
+}
+
+export interface EventsPage {
+  events: DockerEvent[];
+  serverTime: number;
+  truncated: boolean;
+  hiddenNoisy: number;
 }
 
 export interface FsUsage {

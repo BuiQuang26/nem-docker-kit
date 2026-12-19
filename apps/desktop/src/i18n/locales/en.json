@@ -981,5 +981,69 @@
       "tabs": "Go to",
       "actions": "Actions"
     }
+  },
+  "events": {
+    "live": "Live",
+    "pausedBtn": "Paused",
+    "window": "Window",
+    "windows": {
+      "15m": "15m",
+      "1h": "1h",
+      "6h": "6h",
+      "24h": "24h",
+      "7d": "7d"
+    },
+    "filterLabel": "Filter events",
+    "filterPlaceholder": "Filter by name, action, image, stack…",
+    "refresh": "Refresh",
+    "export": "Export JSON",
+    "kindLabel": "Filter by resource type",
+    "kinds": {
+      "all": "All",
+      "container": "Container",
+      "image": "Image",
+      "volume": "Volume",
+      "network": "Network",
+      "daemon": "Daemon"
+    },
+    "problemsOnly": "Errors & warnings",
+    "includeNoisy": "Include exec / attach",
+    "includeNoisyHint": "Include high-frequency actions such as exec_create, exec_start, attach, resize",
+    "cols": {
+      "time": "Time",
+      "kind": "Type",
+      "action": "Action",
+      "resource": "Resource",
+      "details": "Details",
+      "inspect": "Inspect"
+    },
+    "toggleDetails": "Toggle event details",
+    "openResource": "Open resource",
+    "copyId": "Copy ID",
+    "copyJson": "Copy JSON",
+    "copied": "Copied",
+    "inspector": {
+      "time": "Timestamp:",
+      "action": "Action:",
+      "actorId": "Actor ID:",
+      "noAttrs": "No extra attributes on this event."
+    },
+    "emptyWindow": "No events in the selected time window.",
+    "emptyOnlyNoisy_one": "No lifecycle events (start/stop/die/pull…) — {{count}} healthcheck / exec event is hidden.",
+    "emptyOnlyNoisy_other": "No lifecycle events (start/stop/die/pull…) — {{count}} healthcheck / exec events are hidden.",
+    "emptyOnlyNoisyHint": "Docker keeps only the latest 1,000 events in RAM; frequent container healthchecks can push older lifecycle events out of the buffer.",
+    "showNoisy_one": "Show {{count}} exec / attach event",
+    "showNoisy_other": "Show {{count}} exec / attach events",
+    "emptyFiltered": "No events match the current filter.",
+    "clearFilters": "Clear filters",
+    "loadError": "Could not load events from Docker.",
+    "pollError": "Live update paused due to error.",
+    "streaming": "Live following",
+    "paused": "Following paused",
+    "countTotal_one": "{{count}} event",
+    "countTotal_other": "{{count}} events",
+    "countFiltered": "Showing {{shown}} of {{total}} events",
+    "truncated": "Capped at latest 500 events",
+    "updatedAt": "Updated {{time}}"
   }
 }

@@ -29,6 +29,7 @@ pub fn run() {
             commands::list_images,
             commands::disk_usage,
             commands::recent_events,
+            commands::list_events,
             commands::host_stats,
             commands::container_action,
             commands::remove_container,
