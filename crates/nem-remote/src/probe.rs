@@ -12,7 +12,7 @@ use nem_ssh::{HostKeyInfo, SshAuth, SshConfig, SshError, SshSession, SshTarget};
 use serde::Serialize;
 use tokio::net::TcpStream;
 
-use crate::pick_transport;
+use crate::pick_transport_with_timeout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,7 +219,8 @@ pub async fn probe(
     };
 
     // 4. Docker transport
-    let docker = match pick_transport(&session, profile).await {
+    let docker = match pick_transport_with_timeout(&session, profile, Duration::from_secs(8)).await
+    {
         Ok(docker) => {
             let detail = match docker.connector().transport() {
                 crate::DockerTransport::SocketForward { path } => format!("socket forward {path}"),
@@ -255,17 +256,28 @@ pub async fn probe(
     }
 
     // 6. Compose (optional: its absence is only a warning)
-    match session.exec("docker compose version --short").await {
-        Ok(out) if out.success() => {
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        session.exec("docker compose version --short"),
+    )
+    .await
+    {
+        Ok(Ok(out)) if out.success() => {
             steps.push(StepId::Compose, StepStatus::Ok, out.stdout_trimmed(), None)
         }
-        Ok(_) => steps.push(
+        Ok(Ok(_)) => steps.push(
             StepId::Compose,
             StepStatus::Warn,
             "docker compose not found",
             None,
         ),
-        Err(e) => steps.push(StepId::Compose, StepStatus::Warn, e.to_string(), None),
+        Ok(Err(e)) => steps.push(StepId::Compose, StepStatus::Warn, e.to_string(), None),
+        Err(_) => steps.push(
+            StepId::Compose,
+            StepStatus::Warn,
+            "docker compose timed out",
+            None,
+        ),
     }
 
     session.disconnect().await;

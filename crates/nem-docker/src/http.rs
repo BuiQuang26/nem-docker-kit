@@ -53,6 +53,11 @@ impl<C: Connector> HttpDocker<C> {
         }
     }
 
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
     pub fn connector(&self) -> &C {
         &self.connector
     }

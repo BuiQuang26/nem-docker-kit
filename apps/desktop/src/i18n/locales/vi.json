@@ -192,6 +192,7 @@
     "runTest": "Kiểm tra",
     "rerun": "Chạy lại",
     "testing": "Đang kiểm tra…",
+    "cancelTest": "Dừng",
     "testHint": "Chạy thử từng bước: TCP → host key → đăng nhập SSH → quyền Docker socket → phiên bản Docker/Compose.",
     "testStale": "Thông tin đã thay đổi sau lần kiểm tra trước: hãy chạy lại.",
     "steps": {

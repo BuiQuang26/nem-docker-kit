@@ -192,6 +192,7 @@
     "runTest": "Test",
     "rerun": "Run again",
     "testing": "Testing…",
+    "cancelTest": "Stop",
     "testHint": "Runs each step: TCP → host key → SSH login → Docker socket access → Docker/Compose versions.",
     "testStale": "Settings changed since the last test: run it again.",
     "steps": {

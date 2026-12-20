@@ -110,9 +110,16 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
   const [report, setReport] = useState<{ key: string; report: ProbeReport } | null>(null);
   const [trusted, setTrusted] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<{ field: string; message: string } | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<CommandError | null>(null);
+  const probeGen = useRef(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
+
+  useEffect(() => () => {
+    probeGen.current++;
+  }, []);
 
   useEffect(() => {
     if (!importOpen) return;
@@ -204,12 +211,40 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
   };
 
   // The report is only valid for the form values it was run with.
-  const test = useMutation({
-    mutationFn: ({ input }: { input: ServerInput; key: string }) => api.testConnection(input),
-    onSuccess: (r, { key }) => setReport({ key, report: r }),
-    onError,
-  });
-  const runProbe = (i: ServerInput) => test.mutateAsync({ input: i, key: endpointKey(form, secretRev) });
+  // Tracked by generation counter so the user can cancel or close mid-test.
+  const runProbe = async (i: ServerInput): Promise<ProbeReport | null> => {
+    const gen = ++probeGen.current;
+    const key = endpointKey(form, secretRev);
+    setProbing(true);
+    setProbeError(null);
+    try {
+      const r = await api.testConnection(i);
+      if (probeGen.current !== gen) return null;
+      setReport({ key, report: r });
+      return r;
+    } catch (e) {
+      if (probeGen.current !== gen) return null;
+      const err = e as CommandError;
+      if (err.code === "invalid" && err.field) {
+        setFieldError({ field: err.field, message: err.message });
+      } else {
+        setProbeError(err);
+      }
+      return null;
+    } finally {
+      if (probeGen.current === gen) setProbing(false);
+    }
+  };
+
+  const cancelTest = () => {
+    probeGen.current++;
+    setProbing(false);
+  };
+
+  const handleClose = () => {
+    probeGen.current++;
+    onClose();
+  };
 
   const save = useMutation({
     mutationFn: () => api.saveServer(input()),
@@ -231,7 +266,7 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
 
   const runTest = () => {
     setFieldError(null);
-    runProbe(input()).catch(() => {});
+    void runProbe(input());
   };
 
   const trust = () => {
@@ -239,7 +274,7 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
     setTrusted(seenKey);
     // Password login stopped before sending the password: run it again now.
     if (form.authKind === "password" || keyStatus === "changed") {
-      runProbe({ ...input(), trustedHostKey: seenKey }).catch(() => {});
+      void runProbe({ ...input(), trustedHostKey: seenKey });
     }
   };
 
@@ -250,7 +285,7 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
       editing && editing.host === form.host.trim() && String(editing.port) === form.port.trim();
     if (!editingSameEndpoint && !trusted && !fresh) {
       // Test first, so the user sees the host key before it is saved.
-      const r = await runProbe(input()).catch(() => null);
+      const r = await runProbe(input());
       if (!r || r.hostKey) return; // show the key (or error) and wait
     }
     if (needsTrust) return;
@@ -297,8 +332,8 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
     () => [...new Set([...groups, "Production", "Staging", "Lab"])],
     [groups],
   );
-  const busy = test.isPending || save.isPending;
-  const otherError = [test.error, save.error, remove.error].find(
+  const saving = save.isPending;
+  const otherError = [probeError, save.error, remove.error].find(
     (e) => e && (e as CommandError).code !== "invalid",
   ) as CommandError | undefined;
 
@@ -376,10 +411,10 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
         ))}
       <span className="spacer" />
       {needsTrust && <span className="faint foot-hint">{t("serverForm.trustFirst")}</span>}
-      <button type="button" className="btn btn-lg" onClick={onClose} disabled={busy}>
+      <button type="button" className="btn btn-lg" onClick={handleClose} disabled={saving}>
         {t("serverForm.cancel")}
       </button>
-      <button type="submit" className="btn btn-primary btn-lg" disabled={busy || needsTrust}>
+      <button type="submit" className="btn btn-primary btn-lg" disabled={saving || probing || needsTrust}>
         {save.isPending ? t("serverForm.saving") : t("serverForm.saveConnect")}
       </button>
     </>
@@ -389,10 +424,10 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
     <ModalDialog
       title={editing ? t("serverForm.editTitle") : t("serverForm.title")}
       size="lg"
-      busy={busy}
+      busy={saving}
       noValidate
       headExtra={importControl}
-      onClose={onClose}
+      onClose={handleClose}
       onSubmit={onSubmit}
       footer={footer}
     >
@@ -614,15 +649,26 @@ export function ServerDialog({ editing, groups, onClose, onSaved, onDeleted }: P
             </div>
           </details>
 
-          <section className="probe" aria-labelledby={`${uid}-probe`} aria-busy={test.isPending}>
+          <section className="probe" aria-labelledby={`${uid}-probe`} aria-busy={probing}>
             <div className="probe-head">
               <h2 id={`${uid}-probe`}>{t("serverForm.test")}</h2>
-              <button type="button" className="btn btn-accent" onClick={runTest} disabled={busy}>
-                {test.isPending ? t("serverForm.testing") : fresh ? t("serverForm.rerun") : t("serverForm.runTest")}
-              </button>
+              <div className="probe-actions">
+                {probing ? (
+                  <>
+                    <span className="faint">{t("serverForm.testing")}</span>
+                    <button type="button" className="btn" onClick={cancelTest}>
+                      {t("serverForm.cancelTest")}
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="btn btn-accent" onClick={runTest} disabled={saving}>
+                    {fresh ? t("serverForm.rerun") : t("serverForm.runTest")}
+                  </button>
+                )}
+              </div>
             </div>
-            {!fresh && !test.isPending && <p className="muted">{t("serverForm.testHint")}</p>}
-            {report && !fresh && !test.isPending && <p className="faint">{t("serverForm.testStale")}</p>}
+            {!fresh && !probing && <p className="muted">{t("serverForm.testHint")}</p>}
+            {report && !fresh && !probing && <p className="faint">{t("serverForm.testStale")}</p>}
             {fresh && (
               <ol className="steps">
                 {fresh.steps

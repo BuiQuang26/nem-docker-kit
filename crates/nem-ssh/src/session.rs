@@ -162,7 +162,15 @@ impl SshSession {
             },
         };
 
-        auth::authenticate(&mut handle, &target.user, &config.auth).await?;
+        tokio::time::timeout(
+            config.connect_timeout,
+            auth::authenticate(&mut handle, &target.user, &config.auth),
+        )
+        .await
+        .map_err(|_| SshError::AuthFailed {
+            user: target.user.clone(),
+            reason: "authentication timed out".into(),
+        })??;
         let handshake_time = started.elapsed();
         tracing::info!(
             host = %target.host,
@@ -272,9 +280,11 @@ impl SshSession {
     }
 
     pub async fn disconnect(&self) {
-        let _ = self
-            .handle
-            .disconnect(Disconnect::ByApplication, "bye", "en")
-            .await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.handle
+                .disconnect(Disconnect::ByApplication, "bye", "en"),
+        )
+        .await;
     }
 }

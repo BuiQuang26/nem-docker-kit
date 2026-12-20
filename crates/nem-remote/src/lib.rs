@@ -370,11 +370,20 @@ async fn pick_transport(
     session: &Arc<SshSession>,
     profile: &ServerProfile,
 ) -> Result<HttpDocker<SshConnector>, RemoteError> {
+    pick_transport_with_timeout(session, profile, Duration::from_secs(30)).await
+}
+
+pub(crate) async fn pick_transport_with_timeout(
+    session: &Arc<SshSession>,
+    profile: &ServerProfile,
+    timeout: Duration,
+) -> Result<HttpDocker<SshConnector>, RemoteError> {
     let try_one = |transport: DockerTransport| {
         let docker = HttpDocker::new(SshConnector {
             session: session.clone(),
             transport,
-        });
+        })
+        .with_timeout(timeout);
         async move { docker.ping().await.map(|()| docker) }
     };
     let socket = || DockerTransport::SocketForward {
