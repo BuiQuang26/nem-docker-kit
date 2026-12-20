@@ -74,13 +74,13 @@ export function OverviewView({ overview, groups, onOpen, onOpenStack }: Props) {
           <ComposeSection groups={groups} onOpen={() => onOpen("compose")} onOpenStack={onOpenStack} />
         </div>
         <div className="ov-side">
+          <ConnectionSection overview={overview} />
           <EventsSection
             events={events.data}
             error={events.error}
             onRetry={() => void events.refetch()}
             onOpen={() => onOpen("events")}
           />
-          <ConnectionSection overview={overview} />
         </div>
       </div>
     </div>
