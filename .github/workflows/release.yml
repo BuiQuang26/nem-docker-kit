@@ -1,0 +1,78 @@
+name: Release
+
+# Push a tag like v0.1.0 to publish a source-only GitHub Release.
+# No installers are built: users clone the tag (or download the source archive
+# GitHub attaches automatically) and build the app themselves.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.ref_name }}
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches every version field
+        run: |
+          want="${TAG#v}"
+          cargo_v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          npm_v=$(jq -r .version apps/desktop/package.json)
+          tauri_v=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
+          echo "tag=$want Cargo.toml=$cargo_v package.json=$npm_v tauri.conf.json=$tauri_v"
+          if [ "$cargo_v" != "$want" ] || [ "$npm_v" != "$want" ] || [ "$tauri_v" != "$want" ]; then
+            echo "::error::Version fields do not match tag $TAG"
+            exit 1
+          fi
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          awk -v v="${TAG#v}" '
+            $0 ~ "^## \\[" v "\\]" { found = 1; next }
+            found && /^## \[/ { exit }
+            found && /^\[.*\]: / { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no section for ${TAG#v}"
+            exit 1
+          fi
+          cat >> notes.md <<EOF
+
+          ---
+
+          ### Build from source
+
+          This release ships source code only. Prerequisites (Rust 1.92+, Node.js LTS,
+          and Xcode Command Line Tools on macOS or Visual Studio C++ Build Tools on
+          Windows) are listed in the [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md#prerequisites).
+
+          \`\`\`bash
+          git clone --branch ${TAG} --depth 1 https://github.com/${GITHUB_REPOSITORY}.git
+          cd nem-docker-kit/apps/desktop
+          npm ci
+          npm run tauri build
+          \`\`\`
+
+          The installers are written to \`target/release/bundle/\` at the repository root.
+          EOF
+
+      - name: Publish release
+        run: |
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" --verify-tag \
+            --title "NEM Docker Kit $TAG" \
+            --notes-file notes.md \
+            "${prerelease[@]}"

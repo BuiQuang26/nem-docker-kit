@@ -9,6 +9,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust 1.92+](https://img.shields.io/badge/Rust-1.92%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=11141A)](https://react.dev/)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue)](#license)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2012%2B%20%7C%20Windows%2010%2F11-4B5563)](#prerequisites)
 
 [Features](#features) · [Security](#security--privacy) · [Architecture](#architecture) · [Getting Started](#getting-started) · [Development](#development--testing) · [Roadmap](#roadmap) · [Contributing](#contributing)
@@ -105,7 +106,7 @@ flowchart LR
 ### Run in Development
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/BuiQuang26/nem-docker-kit.git
 cd nem-docker-kit
 
 cd apps/desktop
@@ -127,8 +128,12 @@ npm run tauri dev
 
 ### Build a Release Bundle
 
+Prebuilt installers are not published: [releases](https://github.com/BuiQuang26/nem-docker-kit/releases) are source-only, so you build the app yourself. To build a specific release, check out its tag:
+
 ```bash
-cd apps/desktop
+git clone --branch v0.1.0 --depth 1 https://github.com/BuiQuang26/nem-docker-kit.git
+cd nem-docker-kit/apps/desktop
+npm ci
 npm run tauri build
 ```
 
@@ -230,10 +235,18 @@ Contributions, bug reports, and feature ideas are welcome!
    cargo test --workspace
    cd apps/desktop && npm run build
    ```
-3. **Adding or updating translations**: UI strings live in [`apps/desktop/src/i18n/locales/en.json`](apps/desktop/src/i18n/locales/en.json) and [`apps/desktop/src/i18n/locales/vi.json`](apps/desktop/src/i18n/locales/vi.json). Please keep keys aligned across all locale files.
+3. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
+4. **Adding or updating translations**: UI strings live in [`apps/desktop/src/i18n/locales/en.json`](apps/desktop/src/i18n/locales/en.json) and [`apps/desktop/src/i18n/locales/vi.json`](apps/desktop/src/i18n/locales/vi.json). Please keep keys aligned across all locale files.
 
 ---
 
 ## License
 
-License TBD — a `LICENSE` file has not been added to the repository yet.
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

@@ -29,6 +29,7 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
+    "license": "MIT OR Apache-2.0",
     "shortDescription": "Quản lý Docker trên server qua SSH",
     "icon": [
       "icons/32x32.png",

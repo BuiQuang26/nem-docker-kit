@@ -4,6 +4,8 @@ description = "Docker Engine API client for NEM Docker Kit (transport-agnostic).
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 http-body-util = "0.1"

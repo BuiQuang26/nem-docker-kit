@@ -4,6 +4,8 @@ description = "SSH sessions, auth, host keys and tunnels for NEM Docker Kit."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 nem-core.workspace = true

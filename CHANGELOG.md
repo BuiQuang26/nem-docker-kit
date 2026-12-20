@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+While the version is `0.x`, minor releases may contain breaking changes.
+
+## [Unreleased]
+
+## [0.1.0] - YYYY-MM-DD
+
+First public release.
+
+### Added
+
+- Connect to remote Docker hosts over SSH with no server-side agent: `ssh-agent`,
+  private key (with or without passphrase) and password authentication.
+- Automatic transport negotiation: Unix-socket forwarding, with fallback to
+  `docker system dial-stdio`.
+- Add/Edit server dialog with a step-by-step, cancelable connection probe.
+- Server Overview screen.
+- Containers: actions and a container detail page.
+- Images: list, pull, remove, prune and image details.
+- Volumes: list, create, remove, prune and volume details.
+- Networks: list, create, remove, prune, connect and details.
+- Compose: stacks, file editor with checks and backups, compose runs.
+- Events screen with live following, filters and an event inspector.
+- Quick search command palette (`⌘K` / `Ctrl+K`).
+- SSH passwords and key passphrases stored in the OS keychain.
+- English and Vietnamese UI.
+- Builds from source on macOS (12+) and Windows (10/11).
+
+[Unreleased]: https://github.com/BuiQuang26/nem-docker-kit/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/BuiQuang26/nem-docker-kit/releases/tag/v0.1.0

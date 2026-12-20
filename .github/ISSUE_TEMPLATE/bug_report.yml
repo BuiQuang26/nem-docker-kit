@@ -1,0 +1,71 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please **do not** include passwords, private keys, hostnames or IPs you don't want to make public.
+        Security vulnerabilities go through [SECURITY.md](https://github.com/BuiQuang26/nem-docker-kit/blob/main/SECURITY.md), not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Add a server using key auth
+        2. Open Containers
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      placeholder: e.g. 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 11
+        - Windows 10
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      placeholder: e.g. macOS 15.2, Windows 11 24H2
+  - type: input
+    id: server
+    attributes:
+      label: Remote server
+      description: Linux distribution, Docker Engine version (`docker version`), OpenSSH version.
+      placeholder: e.g. Ubuntu 24.04, Docker 27.3.1, OpenSSH 9.6
+  - type: dropdown
+    id: auth
+    attributes:
+      label: SSH authentication method
+      options:
+        - ssh-agent
+        - Private key file
+        - Password
+        - Not relevant
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Error messages, connection probe output or screenshots. Remove secrets first.
+      render: text
