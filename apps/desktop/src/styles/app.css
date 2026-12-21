@@ -86,6 +86,7 @@ select {
 }
 
 .main {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -3075,6 +3076,293 @@ fieldset.ipam legend {
 }
 .events-foot .spacer {
   flex: 1;
+}
+
+/* ---------- SSH terminal (docked under the main area) ---------- */
+
+.terminal-panel {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 140px;
+  max-height: calc(100% - 120px);
+  background: var(--code-bg);
+  border-top: 1px solid var(--border);
+}
+.terminal-panel.maximized {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  height: auto !important;
+  max-height: none;
+  border-top: none;
+}
+.terminal-panel[hidden] {
+  display: none;
+}
+.terminal-resize {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: row-resize;
+  z-index: 2;
+}
+.terminal-panel.maximized .terminal-resize {
+  display: none;
+}
+.terminal-resize:hover,
+.terminal-resize:focus-visible {
+  background: linear-gradient(transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+  outline: none;
+}
+.terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 8px 4px 10px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.terminal-bar svg {
+  flex-shrink: 0;
+}
+.terminal-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.terminal-tabs::-webkit-scrollbar {
+  display: none;
+}
+.terminal-tab {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.terminal-tab:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.terminal-tab.active {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.terminal-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.terminal-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 3px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.terminal-tab-close:hover {
+  background: var(--surface-selected);
+  color: var(--text);
+}
+.terminal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--offline);
+  flex-shrink: 0;
+}
+.terminal-dot.open {
+  background: var(--ok);
+}
+.terminal-dot.connecting {
+  background: var(--warn);
+}
+.terminal-add-tab {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+.terminal-add-tab:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.terminal-address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.terminal-bar .spacer {
+  flex: 1;
+}
+.terminal-bar .btn-sm {
+  gap: 5px;
+}
+.terminal-status {
+  white-space: nowrap;
+}
+.terminal-status::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--offline);
+  vertical-align: 1px;
+}
+.terminal-status.open::before {
+  background: var(--ok);
+}
+.terminal-status.connecting::before {
+  background: var(--warn);
+}
+.terminal-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+.terminal-search-input {
+  flex: 1;
+  min-width: 120px;
+  max-width: 320px;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 12px;
+}
+.terminal-search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.terminal-search-count {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.terminal-search-case {
+  height: 26px;
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.terminal-search-case.active {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.terminal-search .btn-icon {
+  width: 26px;
+  height: 26px;
+}
+.terminal-panes {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 8px 6px 14px 12px;
+  display: flex;
+  flex-direction: column;
+}
+.terminal-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.terminal-ime {
+  position: absolute;
+  z-index: 12;
+  pointer-events: none;
+  font-family: var(--font-mono);
+  color: var(--text);
+  background: var(--surface-selected);
+  border-bottom: 1.5px solid var(--accent-2);
+  white-space: pre;
+  overflow: hidden;
+}
+.terminal-ime[hidden] {
+  display: none;
+}
+.terminal-host[hidden] {
+  display: none;
+}
+.terminal-host .xterm {
+  height: 100%;
+}
+.terminal-host .xterm-viewport {
+  background: transparent !important;
+  overflow-y: hidden !important;
+}
+.terminal-host .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  background: transparent !important;
+}
+.terminal-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 8px !important;
+  left: 3px !important;
+  border-radius: 999px;
+  background: var(--border) !important;
+  transition: background 120ms ease;
+}
+.terminal-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+.terminal-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  background: var(--border-dashed) !important;
+}
+.terminal-host .xterm .xterm-scrollable-element > .shadow {
+  display: none !important;
+}
+.btn.btn-square {
+  position: relative;
+}
+.btn.btn-square.active {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.btn.btn-square.has-bg::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
 }
 
 /* ---------- compact desktop (960px–1120px) ---------- */

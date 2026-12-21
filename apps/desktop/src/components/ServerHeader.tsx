@@ -9,9 +9,24 @@ interface Props {
   onDisconnect: () => void;
   disconnecting: boolean;
   onEdit: () => void;
+  /** The SSH terminal panel is shown. */
+  terminalShown: boolean;
+  /** Number of open SSH terminal tabs for this server. */
+  terminalCount: number;
+  onToggleTerminal: () => void;
 }
 
-export function ServerHeader({ overview, onDisconnect, disconnecting, onEdit }: Props) {
+const TERM_SHORTCUT = "Ctrl+`";
+
+export function ServerHeader({
+  overview,
+  onDisconnect,
+  disconnecting,
+  onEdit,
+  terminalShown,
+  terminalCount,
+  onToggleTerminal,
+}: Props) {
   const { t } = useTranslation();
   const { profile, connection, info } = overview;
 
@@ -46,9 +61,11 @@ export function ServerHeader({ overview, onDisconnect, disconnecting, onEdit }: 
               disabled={disconnecting}
             />
             <IconButton
-              label={`${t("server.terminal")} (${t("comingSoon.short")})`}
+              label={`${t("server.terminal")} (${TERM_SHORTCUT})`}
               icon="terminal"
-              disabled
+              onClick={onToggleTerminal}
+              pressed={terminalShown}
+              indicator={terminalCount > 0 && !terminalShown}
             />
             <button
               className="btn btn-sm"
@@ -72,15 +89,20 @@ function IconButton({
   icon,
   onClick,
   disabled,
+  pressed,
+  indicator,
 }: {
   label: string;
   icon: "edit" | "power" | "terminal";
   onClick?: () => void;
   disabled?: boolean;
+  pressed?: boolean;
+  indicator?: boolean;
 }) {
   return (
     <button
-      className="btn btn-sm btn-square"
+      className={`btn btn-sm btn-square${pressed ? " active" : ""}${indicator ? " has-bg" : ""}`}
+      aria-pressed={pressed}
       type="button"
       title={label}
       aria-label={label}

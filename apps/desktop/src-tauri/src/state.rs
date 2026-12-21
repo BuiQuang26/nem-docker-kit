@@ -23,6 +23,7 @@ use tokio::sync::RwLock;
 
 use crate::error::CommandError;
 use crate::form::{ServerInput, new_id};
+use crate::terminal::Terminals;
 
 /// What answers Docker calls for a connected server.
 pub enum Backend {
@@ -315,7 +316,7 @@ impl Backend {
         }
     }
 
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         match self {
             Self::Mock(_) => false,
             Self::Remote(r) => r.is_closed(),
@@ -377,6 +378,8 @@ pub struct AppState {
     backends: RwLock<HashMap<ServerId, Arc<Backend>>>,
     /// Last known container count per server, for the sidebar.
     container_counts: RwLock<HashMap<ServerId, u32>>,
+    /// Open SSH terminals, closed with their server's connection.
+    pub terminals: Terminals,
 }
 
 impl AppState {
@@ -433,6 +436,7 @@ impl AppState {
             connections: RwLock::new(connections),
             backends: RwLock::new(backends),
             container_counts: RwLock::new(counts),
+            terminals: Terminals::default(),
         }
     }
 
@@ -799,6 +803,7 @@ impl AppState {
             self.session_secrets.write().await.remove(&key);
         }
         self.store.remove(id)?;
+        self.terminals.close_server(id);
         self.connections.write().await.remove(id);
         self.container_counts.write().await.remove(id);
         tracing::info!(server = %id, "server deleted");
@@ -834,6 +839,7 @@ impl AppState {
         match backend {
             Some(b) if !b.is_closed() => Ok(b),
             Some(_) => {
+                self.terminals.close_server(id);
                 self.backends.write().await.remove(id);
                 self.connections.write().await.insert(
                     id.clone(),
@@ -870,6 +876,7 @@ impl AppState {
                     .await
                     .insert(id.clone(), Arc::new(backend));
                 if let Some(old) = old {
+                    self.terminals.close_server(id);
                     old.close().await;
                 }
                 conns.insert(id.clone(), state);
@@ -934,6 +941,7 @@ impl AppState {
     /// Drops a backend that stopped answering and marks the server failed,
     /// so the UI falls back to its offline screen (reconnect, edit).
     pub async fn connection_lost(&self, id: &ServerId, message: String) {
+        self.terminals.close_server(id);
         if let Some(b) = self.backends.write().await.remove(id) {
             b.close().await;
         }
@@ -944,6 +952,7 @@ impl AppState {
     }
 
     pub async fn disconnect(&self, id: &ServerId) {
+        self.terminals.close_server(id);
         if let Some(b) = self.backends.write().await.remove(id) {
             b.close().await;
         }

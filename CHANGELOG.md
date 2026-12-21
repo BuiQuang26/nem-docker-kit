@@ -8,6 +8,16 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Interactive SSH terminal for connected servers: multi-tab PTY login shells
+  (`xterm-256color`, up to 4 tabs per server) over the existing SSH session,
+  docked under the main view with drag-resize, maximize/restore, hide-in-background,
+  in-buffer search, clear, font zoom, `Ctrl+\`` shortcut, and Command
+  Palette actions. Keeps running while switching servers or screens, can
+  reconnect after the shell exits, and closes when the server disconnects.
+  Demo servers get a built-in sample shell.
+
 ## [0.1.0] - 2026-12-20
 
 First public release.

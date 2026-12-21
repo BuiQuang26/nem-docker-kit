@@ -47,6 +47,35 @@
     "keyUnknownBody": "Server chưa có host key được tin cậy. Đối chiếu fingerprint với quản trị server trước khi tin cậy:",
     "editServer": "Sửa server"
   },
+  "terminal": {
+    "status": {
+      "connecting": "Đang kết nối…",
+      "open": "Đã kết nối",
+      "ended": "Đã kết thúc"
+    },
+    "tabsLabel": "Các phiên terminal",
+    "tabName": "Shell {{n}}",
+    "newTab": "Mở thêm tab terminal",
+    "closeTab": "Đóng tab",
+    "reconnect": "Kết nối lại",
+    "search": "Tìm trong terminal",
+    "searchPlaceholder": "Tìm trong nội dung terminal…",
+    "searchEmpty": "Không thấy",
+    "searchCase": "Phân biệt hoa/thường",
+    "searchPrev": "Kết quả trước",
+    "searchNext": "Kết quả tiếp",
+    "searchClose": "Đóng tìm kiếm",
+    "clear": "Xoá màn hình",
+    "maximize": "Phóng to terminal",
+    "restore": "Thu về kích thước cũ",
+    "hide": "Ẩn terminal (giữ phiên đang chạy)",
+    "close": "Đóng terminal",
+    "closeAll": "Đóng tất cả tab terminal",
+    "resize": "Đổi kích thước terminal",
+    "exited": "[shell đã thoát với mã {{code}}]",
+    "killed": "[shell bị dừng bởi tín hiệu {{signal}}]",
+    "closedNote": "[phiên đã đóng]"
+  },
   "tabs": {
     "label": "Tài nguyên",
     "overview": "Tổng quan",
@@ -131,7 +160,9 @@
     "composeInvalid": "Compose báo file không hợp lệ.",
     "composeChanged": "File đã bị sửa trên server sau khi bạn mở.",
     "composeNotEditable": "File này không thuộc project.",
-    "composeFailed": "Lệnh trên server bị lỗi."
+    "composeFailed": "Lệnh trên server bị lỗi.",
+    "terminalLimit": "Đang mở quá nhiều terminal trên server này (tối đa 4).",
+    "terminalClosed": "Phiên terminal này đã kết thúc."
   },
   "comingSoon": {
     "title": "Đang phát triển",
@@ -968,6 +999,9 @@
     "containerCount_one": "{{count}} container",
     "containerCount_other": "{{count}} container",
     "editServer": "Sửa server: {{name}}",
+    "openTerminal": "Mở SSH terminal: {{name}}",
+    "hideTerminal": "Ẩn SSH terminal: {{name}}",
+    "newTerminalTab": "Mở thêm tab SSH terminal: {{name}}",
     "connectServer": "Kết nối tới {{name}}",
     "disconnectServer": "Ngắt kết nối {{name}}",
     "switchLanguage": "Đổi ngôn ngữ sang {{language}}",

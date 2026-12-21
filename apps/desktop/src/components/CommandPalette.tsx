@@ -3,6 +3,7 @@ import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "r
 import { useTranslation } from "react-i18next";
 
 import { api } from "../api/client";
+import { MAX_TERMINALS_PER_SERVER } from "../api/terminal";
 import type {
   ConnectionState,
   ContainerGroup,
@@ -32,6 +33,8 @@ interface Props {
   stacks: Stack[];
   volumes: VolumeSummary[] | undefined;
   networks: NetworkSummary[] | undefined;
+  terminalShown: boolean;
+  terminalCount: number;
   onClose: () => void;
   onSelectServer: (id: ServerId) => void;
   onOpenTab: (tab: Tab) => void;
@@ -44,6 +47,8 @@ interface Props {
   onEditServer: (profile: ServerProfile) => void;
   onConnect: (id: ServerId) => void;
   onDisconnect: (id: ServerId) => void;
+  onToggleTerminal: () => void;
+  onNewTerminalTab: () => void;
 }
 
 type GroupKey =
@@ -59,7 +64,7 @@ type GroupKey =
 type LeadVisual =
   | { kind: "conn"; connection: ConnectionState }
   | { kind: "container"; state: ContainerState; exitCode: number | null }
-  | { kind: "icon"; name: "plus" | "edit" | "power" };
+  | { kind: "icon"; name: "plus" | "edit" | "power" | "terminal" };
 
 type PaletteAction =
   | { kind: "server"; id: ServerId }
@@ -73,6 +78,8 @@ type PaletteAction =
   | { kind: "editServer"; profile: ServerProfile }
   | { kind: "connect"; id: ServerId }
   | { kind: "disconnect"; id: ServerId }
+  | { kind: "toggleTerminal" }
+  | { kind: "newTerminalTab" }
   | { kind: "language"; code: string };
 
 interface PaletteItem {
@@ -179,6 +186,8 @@ export function CommandPalette({
   stacks,
   volumes,
   networks,
+  terminalShown,
+  terminalCount,
   onClose,
   onSelectServer,
   onOpenTab,
@@ -191,6 +200,8 @@ export function CommandPalette({
   onEditServer,
   onConnect,
   onDisconnect,
+  onToggleTerminal,
+  onNewTerminalTab,
 }: Props) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "vi";
@@ -400,6 +411,33 @@ export function CommandPalette({
       if (connected) {
         items.push(
           makeItem({
+            id: "action:terminal",
+            group: "actions",
+            title: terminalShown
+              ? t("commandPalette.hideTerminal", { name: currentServer.profile.name })
+              : t("commandPalette.openTerminal", { name: currentServer.profile.name }),
+            lead: { kind: "icon", name: "terminal" },
+            meta: "Ctrl+`",
+            keywords: `terminal ssh shell console bash ${currentServer.profile.name} mo dong`,
+            defaultVisible: true,
+            action: { kind: "toggleTerminal" },
+          }),
+        );
+        if (terminalCount > 0 && terminalCount < MAX_TERMINALS_PER_SERVER) {
+          items.push(
+            makeItem({
+              id: "action:new-terminal-tab",
+              group: "actions",
+              title: t("commandPalette.newTerminalTab", { name: currentServer.profile.name }),
+              lead: { kind: "icon", name: "plus" },
+              keywords: `new terminal tab ssh shell ${currentServer.profile.name} them`,
+              defaultVisible: false,
+              action: { kind: "newTerminalTab" },
+            }),
+          );
+        }
+        items.push(
+          makeItem({
             id: "action:disconnect",
             group: "actions",
             title: t("commandPalette.disconnectServer", { name: currentServer.profile.name }),
@@ -449,6 +487,8 @@ export function CommandPalette({
     images.data,
     volumes,
     networks,
+    terminalShown,
+    terminalCount,
     t,
     locale,
   ]);
@@ -545,6 +585,12 @@ export function CommandPalette({
         break;
       case "disconnect":
         onDisconnect(a.id);
+        break;
+      case "toggleTerminal":
+        onToggleTerminal();
+        break;
+      case "newTerminalTab":
+        onNewTerminalTab();
         break;
       case "language":
         void i18n.changeLanguage(a.code);

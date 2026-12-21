@@ -2,12 +2,13 @@
 //!
 //! One [`SshSession`] per server carries many channels: the Docker API
 //! (forwarded Unix socket or `docker system dial-stdio`), one-shot commands,
-//! and later logs, exec and SFTP.
+//! interactive shells on a PTY, and later SFTP.
 //!
 //! Not done yet: ProxyJump, persistent known_hosts, reconnect with backoff.
 
 mod auth;
 mod session;
+mod shell;
 mod ssh_config;
 
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ pub use zeroize::Zeroizing;
 
 pub use auth::{AgentKey, key_permission_warning, list_agent_keys};
 pub use session::{ExecOutput, SshSession, SshStream};
+pub use shell::{PtySize, ShellEvent, ShellReader, ShellWriter};
 pub use ssh_config::{SshConfigHost, parse_ssh_config, read_user_ssh_config};
 
 /// Where to open an SSH session, derived from a [`ServerProfile`].

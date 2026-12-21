@@ -279,6 +279,14 @@ impl SshSession {
         Ok(out)
     }
 
+    /// Open an interactive login shell on a PTY of the given size.
+    pub async fn open_shell(
+        &self,
+        size: crate::PtySize,
+    ) -> Result<(crate::ShellReader, crate::ShellWriter), SshError> {
+        crate::shell::open(&self.handle, size).await
+    }
+
     pub async fn disconnect(&self) {
         let _ = tokio::time::timeout(
             Duration::from_secs(2),

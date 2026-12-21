@@ -47,6 +47,35 @@
     "keyUnknownBody": "This server has no trusted host key yet. Compare the fingerprint with the server's administrator before trusting it:",
     "editServer": "Edit server"
   },
+  "terminal": {
+    "status": {
+      "connecting": "Connecting…",
+      "open": "Connected",
+      "ended": "Ended"
+    },
+    "tabsLabel": "Terminal sessions",
+    "tabName": "Shell {{n}}",
+    "newTab": "New terminal tab",
+    "closeTab": "Close tab",
+    "reconnect": "Reconnect",
+    "search": "Find in terminal",
+    "searchPlaceholder": "Find in terminal output…",
+    "searchEmpty": "No matches",
+    "searchCase": "Match case",
+    "searchPrev": "Previous match",
+    "searchNext": "Next match",
+    "searchClose": "Close search",
+    "clear": "Clear screen",
+    "maximize": "Maximize terminal",
+    "restore": "Restore terminal size",
+    "hide": "Hide terminal (keep running)",
+    "close": "Close terminal",
+    "closeAll": "Close all terminal tabs",
+    "resize": "Resize terminal",
+    "exited": "[shell exited with code {{code}}]",
+    "killed": "[shell killed by signal {{signal}}]",
+    "closedNote": "[session closed]"
+  },
   "tabs": {
     "label": "Resources",
     "overview": "Overview",
@@ -131,7 +160,9 @@
     "composeInvalid": "Compose says the file is not valid.",
     "composeChanged": "The file was changed on the server after you opened it.",
     "composeNotEditable": "This file is not part of the project.",
-    "composeFailed": "The command failed on the server."
+    "composeFailed": "The command failed on the server.",
+    "terminalLimit": "Too many terminals open on this server (at most 4).",
+    "terminalClosed": "This terminal session has ended."
   },
   "comingSoon": {
     "title": "In progress",
@@ -971,6 +1002,9 @@
     "containerCount_one": "{{count}} container",
     "containerCount_other": "{{count}} containers",
     "editServer": "Edit server: {{name}}",
+    "openTerminal": "Open SSH terminal: {{name}}",
+    "hideTerminal": "Hide SSH terminal: {{name}}",
+    "newTerminalTab": "New SSH terminal tab: {{name}}",
     "connectServer": "Connect to {{name}}",
     "disconnectServer": "Disconnect {{name}}",
     "switchLanguage": "Switch language to {{language}}",

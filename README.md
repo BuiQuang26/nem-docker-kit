@@ -47,6 +47,7 @@ Managing Docker hosts in production or homelabs usually forces a trade-off betwe
 - **Volumes**: list, create, inspect mountpoints and attached containers, remove, and prune unused volumes.
 - **Networks**: list, create (driver, subnet, gateway), connect/disconnect containers, inspect, remove, and prune unused networks.
 - **Events**: follow real-time Docker daemon events or inspect recent time windows with resource/action filters and a detailed event inspector.
+- **SSH terminal**: multi-tab interactive `xterm-256color` shells (up to 4 per server) docked under the current view (`Ctrl+\`` or Command Palette), reusing the app's SSH connection with search, maximize, font zoom, and background persistence while you browse other servers and screens.
 
 ### Productivity
 - **Quick Search Command Palette (`⌘K` / `Ctrl+K`)**: jump straight to servers, views, containers, stacks, images, volumes, or networks from the keyboard.
@@ -213,7 +214,8 @@ npm run tauri -- icon app-icon.png
 
 Planned features (some appear as *Coming soon* placeholders in the UI):
 
-- [ ] Interactive SSH terminal
+- [x] Interactive SSH terminal
+- [ ] Container terminal (`docker exec`)
 - [ ] Run Container wizard
 - [ ] SSH port forwarding manager
 - [ ] Operation / activity audit log

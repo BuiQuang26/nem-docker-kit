@@ -2,6 +2,7 @@ mod commands;
 mod error;
 mod form;
 mod state;
+mod terminal;
 
 use tauri::Manager;
 use tracing_subscriber::EnvFilter;
@@ -66,6 +67,10 @@ pub fn run() {
             commands::server_secret_status,
             commands::list_agent_keys,
             commands::import_ssh_config,
+            commands::open_terminal,
+            commands::terminal_input,
+            commands::terminal_resize,
+            commands::close_terminal,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NEM Docker Kit");

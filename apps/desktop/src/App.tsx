@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "./api/client";
+import { MAX_TERMINALS_PER_SERVER } from "./api/terminal";
 import type {
   CommandError,
   ComposeProject,
@@ -29,6 +30,21 @@ import { Sidebar } from "./components/Sidebar";
 import { VolumeDetailView } from "./components/VolumeDetail";
 import { VolumesView } from "./components/VolumesView";
 import { projectOf } from "./lib/compose";
+
+import type { TerminalTabItem } from "./components/TerminalPanel";
+
+// xterm is large: load it with the first terminal.
+const TerminalPanel = lazy(() =>
+  import("./components/TerminalPanel").then((m) => ({ default: m.TerminalPanel })),
+);
+
+interface ServerTerminals {
+  id: ServerId;
+  shown: boolean;
+  tabs: TerminalTabItem[];
+  activeTabKey: string;
+  nextNum: number;
+}
 
 type DialogState = { mode: "add" } | { mode: "edit"; profile: ServerProfile } | null;
 
@@ -79,9 +95,82 @@ export function App() {
   };
   const [dialog, setDialog] = useState<DialogState>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /** Servers with SSH terminals, in opening order, and whether the panel is shown.
+   *  Hidden terminals (other server selected, or toggled off) keep their shells. */
+  const [terminals, setTerminals] = useState<ServerTerminals[]>([]);
+  const tabSeqRef = useRef(0);
+  const newTabKey = () => `tab-${++tabSeqRef.current}`;
+
+  const toggleTerminal = useCallback((id: ServerId) => {
+    setTerminals((all) => {
+      const existing = all.find((x) => x.id === id);
+      if (existing) {
+        return all.map((x) => (x.id === id ? { ...x, shown: !x.shown } : x));
+      }
+      const key = newTabKey();
+      return [...all, { id, shown: true, tabs: [{ key, num: 1 }], activeTabKey: key, nextNum: 2 }];
+    });
+  }, []);
+
+  const addTerminalTab = useCallback((id: ServerId) => {
+    setTerminals((all) => {
+      const existing = all.find((x) => x.id === id);
+      if (!existing) {
+        const key = newTabKey();
+        return [...all, { id, shown: true, tabs: [{ key, num: 1 }], activeTabKey: key, nextNum: 2 }];
+      }
+      if (existing.tabs.length >= MAX_TERMINALS_PER_SERVER) {
+        return all.map((x) => (x.id === id ? { ...x, shown: true } : x));
+      }
+      const key = newTabKey();
+      return all.map((x) =>
+        x.id === id
+          ? {
+              ...x,
+              shown: true,
+              tabs: [...x.tabs, { key, num: x.nextNum }],
+              activeTabKey: key,
+              nextNum: x.nextNum + 1,
+            }
+          : x,
+      );
+    });
+  }, []);
+
+  const selectTerminalTab = useCallback((id: ServerId, tabKey: string) => {
+    setTerminals((all) => all.map((x) => (x.id === id ? { ...x, activeTabKey: tabKey } : x)));
+  }, []);
+
+  const closeTerminalTab = useCallback((id: ServerId, tabKey: string) => {
+    setTerminals((all) =>
+      all.flatMap((x) => {
+        if (x.id !== id) return [x];
+        const idx = x.tabs.findIndex((t) => t.key === tabKey);
+        if (idx === -1) return [x];
+        const tabs = x.tabs.filter((t) => t.key !== tabKey);
+        if (tabs.length === 0) return [];
+        const activeTabKey =
+          x.activeTabKey === tabKey
+            ? tabs[Math.min(idx, tabs.length - 1)].key
+            : x.activeTabKey;
+        return [{ ...x, tabs, activeTabKey }];
+      }),
+    );
+  }, []);
+
+  const hideTerminal = useCallback((id: ServerId) => {
+    setTerminals((all) => all.map((x) => (x.id === id ? { ...x, shown: false } : x)));
+  }, []);
+
+  const closeTerminal = useCallback((id: ServerId) => {
+    setTerminals((all) => all.filter((x) => x.id !== id));
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Ctrl+K belongs to the shell (kill line) inside a terminal.
+      const inTerminal = e.target instanceof Element && e.target.closest(".xterm") != null;
+      if (inTerminal && !e.metaKey) return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
         if (document.querySelector("dialog[open]:not(.cmdk-dialog)")) return;
         e.preventDefault();
@@ -168,10 +257,12 @@ export function App() {
   const refreshAll = () => queryClient.invalidateQueries();
   const connect = useMutation({
     mutationFn: (id: ServerId) => api.connectServer(id),
+    onMutate: (id) => closeTerminal(id),
     onSettled: refreshAll,
   });
   const disconnect = useMutation({
     mutationFn: (id: ServerId) => api.disconnectServer(id),
+    onMutate: (id) => closeTerminal(id),
     onSettled: refreshAll,
   });
   const trustAndConnect = useMutation({
@@ -179,6 +270,7 @@ export function App() {
       await api.trustHostKey(id, fingerprint);
       return api.connectServer(id);
     },
+    onMutate: ({ id }) => closeTerminal(id),
     onSettled: refreshAll,
   });
 
@@ -202,11 +294,42 @@ export function App() {
 
   const onDeleted = (id: ServerId) => {
     setDialog(null);
+    closeTerminal(id);
     if (selected === id) setSelected(null);
     void refreshAll();
   };
 
   const serverList = servers.data ?? EMPTY_SERVERS;
+  const currentTerminal = serverId ? terminals.find((x) => x.id === serverId) : undefined;
+
+  // Close a server's terminal panels when it disconnects or loses connection.
+  useEffect(() => {
+    const offline = new Set(
+      serverList
+        .filter((s) => s.connection.state === "disconnected" || s.connection.state === "failed")
+        .map((s) => s.profile.id),
+    );
+    if (offline.size === 0) return;
+    setTerminals((all) => {
+      if (all.length === 0) return all;
+      const next = all.filter((x) => !offline.has(x.id));
+      return next.length === all.length ? all : next;
+    });
+  }, [serverList]);
+
+  // Global terminal toggle shortcut: Ctrl+` on all platforms (avoids macOS Cmd+` window cycling).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
+        if (!serverId || !connected) return;
+        if (document.querySelector("dialog[open]")) return;
+        e.preventDefault();
+        toggleTerminal(serverId);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [serverId, connected, toggleTerminal]);
   const listed = serverList.find((s) => s.profile.id === serverId);
   // While the overview loads or fails, the header still comes from the server
   // list, so Edit stays reachable when the server cannot be reached.
@@ -245,6 +368,14 @@ export function App() {
             onDisconnect={() => disconnect.mutate(header.profile.id)}
             disconnecting={disconnect.isPending}
             onEdit={() => setDialog({ mode: "edit", profile: header.profile })}
+            terminalShown={
+              Boolean(
+                terminals.some((x) => x.id === header.profile.id && x.shown) &&
+                  header.connection.state === "connected",
+              )
+            }
+            terminalCount={terminals.find((x) => x.id === header.profile.id)?.tabs.length ?? 0}
+            onToggleTerminal={() => toggleTerminal(header.profile.id)}
           />
         )}
         {overview.data && connected && !inDetail && (
@@ -420,6 +551,32 @@ export function App() {
             <p className="empty">{t("loading")}</p>
           )}
         </div>
+        <Suspense fallback={null}>
+          {terminals.map((entry) => {
+            const item = serverList.find((s) => s.profile.id === entry.id);
+            const p = item?.profile;
+            if (!p) return null;
+            const isConnected =
+              entry.id === serverId ? connected : item.connection.state === "connected";
+            return (
+              <TerminalPanel
+                key={entry.id}
+                serverId={entry.id}
+                address={`${p.user}@${p.host}:${p.port}`}
+                production={p.production}
+                connected={isConnected}
+                active={entry.shown && entry.id === serverId && isConnected}
+                tabs={entry.tabs}
+                activeTabKey={entry.activeTabKey}
+                onSelectTab={(tabKey) => selectTerminalTab(entry.id, tabKey)}
+                onNewTab={() => addTerminalTab(entry.id)}
+                onCloseTab={(tabKey) => closeTerminalTab(entry.id, tabKey)}
+                onHide={() => hideTerminal(entry.id)}
+                onCloseAll={() => closeTerminal(entry.id)}
+              />
+            );
+          })}
+        </Suspense>
       </main>
       {paletteOpen && (
         <CommandPalette
@@ -430,6 +587,8 @@ export function App() {
           stacks={stackList}
           volumes={volumes.data}
           networks={networks.data}
+          terminalShown={Boolean(currentTerminal?.shown && connected)}
+          terminalCount={currentTerminal?.tabs.length ?? 0}
           onClose={() => setPaletteOpen(false)}
           onSelectServer={selectServer}
           onOpenTab={setTab}
@@ -442,6 +601,12 @@ export function App() {
           onEditServer={(profile) => setDialog({ mode: "edit", profile })}
           onConnect={(id) => connect.mutate(id)}
           onDisconnect={(id) => disconnect.mutate(id)}
+          onToggleTerminal={() => {
+            if (serverId) toggleTerminal(serverId);
+          }}
+          onNewTerminalTab={() => {
+            if (serverId) addTerminalTab(serverId);
+          }}
         />
       )}
       {dialog && (

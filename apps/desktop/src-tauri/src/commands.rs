@@ -11,13 +11,15 @@ use nem_core::{
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
-use nem_ssh::{AgentKey, SshConfigHost};
+use nem_ssh::{AgentKey, PtySize, SshConfigHost};
 use serde::Serialize;
 use tauri::State;
+use tauri::ipc::Channel;
 
 use crate::error::CommandError;
 use crate::form::ServerInput;
 use crate::state::{AppState, SecretStatus};
+use crate::terminal::TerminalEvent;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -509,6 +511,55 @@ pub async fn import_ssh_config() -> Result<Vec<SshConfigHost>, CommandError> {
         .await
         .map_err(|e| CommandError::new("sshConfig", e.to_string()))?
         .map_err(|e| CommandError::new("sshConfig", e.to_string()))
+}
+
+/// Opens an SSH terminal on a connected server; its output arrives on
+/// `on_event`. Returns the terminal id for the calls below.
+#[tauri::command]
+pub async fn open_terminal(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<TerminalEvent>,
+) -> Result<String, CommandError> {
+    state.profile(&server_id)?;
+    let backend = state.backend(&server_id).await?;
+    state
+        .terminals
+        .open(
+            &server_id,
+            &backend,
+            PtySize::clamped(cols, rows),
+            move |event| on_event.send(event).is_ok(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub fn terminal_input(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    data: String,
+) -> Result<(), CommandError> {
+    state.terminals.input(&terminal_id, data)
+}
+
+#[tauri::command]
+pub fn terminal_resize(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), CommandError> {
+    state
+        .terminals
+        .resize(&terminal_id, PtySize::clamped(cols, rows))
+}
+
+#[tauri::command]
+pub fn close_terminal(state: State<'_, AppState>, terminal_id: String) {
+    state.terminals.close(&terminal_id);
 }
 
 // The `_impl` functions take plain references so they can be unit-tested
