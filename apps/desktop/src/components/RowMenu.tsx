@@ -5,6 +5,8 @@ import { Icon } from "./Icon";
 export interface RowMenuItem {
   label: string;
   danger?: boolean;
+  disabled?: boolean;
+  title?: string;
   onClick: () => void;
 }
 
@@ -54,7 +56,7 @@ export function RowMenu({
     document.addEventListener("mousedown", close);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", dismiss);
-    wrap.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    wrap.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
     return () => {
       document.removeEventListener("mousedown", close);
       window.removeEventListener("scroll", onScroll, true);
@@ -74,7 +76,7 @@ export function RowMenu({
           button.current?.focus();
           return;
         }
-        const els = [...(wrap.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+        const els = [...(wrap.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
         if (els.length === 0) return;
         const i = els.indexOf(document.activeElement as HTMLButtonElement);
         if (e.key === "ArrowDown") {
@@ -111,6 +113,8 @@ export function RowMenu({
               key={item.label}
               type="button"
               role="menuitem"
+              disabled={item.disabled}
+              title={item.title}
               className={item.danger ? "danger-item" : undefined}
               onClick={() => {
                 setOpen(false);

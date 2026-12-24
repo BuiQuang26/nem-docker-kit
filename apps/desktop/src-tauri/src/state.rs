@@ -378,7 +378,7 @@ pub struct AppState {
     backends: RwLock<HashMap<ServerId, Arc<Backend>>>,
     /// Last known container count per server, for the sidebar.
     container_counts: RwLock<HashMap<ServerId, u32>>,
-    /// Open SSH terminals, closed with their server's connection.
+    /// Open terminals (SSH and container shells), closed with their server's connection.
     pub terminals: Terminals,
 }
 
@@ -863,27 +863,22 @@ impl AppState {
             conns.insert(id.clone(), ConnectionState::Connecting);
         }
 
-        let result = self.open_backend(&profile).await;
-        let mut conns = self.connections.write().await;
-        match result {
+        // `connections` is not locked meanwhile: every screen reads it.
+        match self.open_backend(&profile).await {
             Ok((backend, state)) => {
                 if let Ok(info) = backend.server_info().await {
                     self.set_container_count(id, info.containers_total).await;
                 }
-                let old = self
-                    .backends
+                self.drop_backend(id).await;
+                self.backends
                     .write()
                     .await
                     .insert(id.clone(), Arc::new(backend));
-                if let Some(old) = old {
-                    self.terminals.close_server(id);
-                    old.close().await;
-                }
-                conns.insert(id.clone(), state);
+                self.connections.write().await.insert(id.clone(), state);
                 Ok(())
             }
             Err(e) => {
-                conns.insert(
+                self.connections.write().await.insert(
                     id.clone(),
                     ConnectionState::Failed {
                         message: e.message.clone(),
@@ -952,14 +947,21 @@ impl AppState {
     }
 
     pub async fn disconnect(&self, id: &ServerId) {
-        self.terminals.close_server(id);
-        if let Some(b) = self.backends.write().await.remove(id) {
-            b.close().await;
-        }
         self.connections
             .write()
             .await
             .insert(id.clone(), ConnectionState::Disconnected);
+        self.drop_backend(id).await;
+    }
+
+    /// Ends a server's terminals, then its connection. The backend leaves the
+    /// map first, so that no terminal opens on it meanwhile.
+    async fn drop_backend(&self, id: &ServerId) {
+        let old = self.backends.write().await.remove(id);
+        self.terminals.close_server_and_wait(id).await;
+        if let Some(old) = old {
+            old.close().await;
+        }
     }
 }
 

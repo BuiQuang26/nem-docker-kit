@@ -1,6 +1,7 @@
-//! Interactive SSH terminals on connected servers.
+//! Interactive terminals on connected servers.
 //!
-//! Each terminal is a PTY login shell on the server's SSH session, driven by
+//! Each terminal is a PTY login shell on the server's SSH session, or a shell
+//! in one of its containers (`docker exec`, over the Engine API), driven by
 //! one task: output goes to the UI through a callback (a Tauri channel),
 //! keystrokes and resizes come in through [`Terminals`]. Demo servers get a
 //! small built-in shell instead, so the UI can be tried without a host.
@@ -8,11 +9,15 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use nem_core::ServerId;
+use nem_core::{ContainerState, ExecTarget, ServerId};
+use nem_docker::{DockerApi, DockerError, ExecHandle, ExecStream};
+use nem_remote::RemoteHost;
 use nem_ssh::{PtySize, ShellEvent, ShellReader, ShellWriter};
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, watch};
 
 use crate::error::CommandError;
 use crate::state::Backend;
@@ -20,6 +25,9 @@ use crate::state::Backend;
 /// At most this many terminals per server: they share the SSH connection
 /// (and its `MaxSessions`, 10 by default) with the Docker API streams.
 pub const MAX_PER_SERVER: usize = 4;
+
+/// How long a disconnect or quit waits for terminals to end their shells.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What a terminal sends to the UI, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -78,24 +86,68 @@ impl Drop for Reservation<'_> {
     }
 }
 
+/// Terminals that are opening, running or still ending their shell. An entry
+/// outlives the one in `Terminals::open`, which goes as soon as the UI closes
+/// the terminal.
+type LiveMap = Mutex<HashMap<String, (ServerId, watch::Receiver<()>)>>;
+
+/// Held from the start of `open()` to the end of the terminal's task;
+/// dropping it wakes whoever waits for the terminal to be gone.
+struct Live {
+    map: Arc<LiveMap>,
+    id: String,
+    _alive: watch::Sender<()>,
+}
+
+impl Live {
+    fn new(map: &Arc<LiveMap>, server: &ServerId, id: &str) -> Self {
+        let (alive, gone) = watch::channel(());
+        map.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned(), (server.clone(), gone));
+        Self {
+            map: map.clone(),
+            id: id.to_owned(),
+            _alive: alive,
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
+}
+
 /// Open terminals by id.
 #[derive(Default)]
 pub struct Terminals {
     next_id: AtomicU64,
     open: Arc<Mutex<HashMap<String, Entry>>>,
+    live: Arc<LiveMap>,
 }
 
 impl Terminals {
-    /// Opens a shell on `backend` and starts its task. `emit` gets every
+    /// Opens a shell on `backend` (in a container when `exec` is given) and
+    /// starts its task. `emit` gets every
     /// event and returns `false` once nobody listens (window reloaded),
     /// which closes the terminal.
     pub async fn open(
         &self,
         server: &ServerId,
-        backend: &Backend,
+        backend: &Arc<Backend>,
+        exec: Option<&ExecTarget>,
         size: PtySize,
         emit: impl Fn(TerminalEvent) -> bool + Send + Sync + 'static,
     ) -> Result<String, CommandError> {
+        if let Some(target) = exec {
+            target
+                .validate()
+                .map_err(|field| CommandError::invalid(field, format!("invalid {field}")))?;
+        }
         let id = {
             let mut map = self.lock();
             let count = map.values().filter(|e| e.server == *server).count();
@@ -120,9 +172,17 @@ impl Terminals {
             id: id.clone(),
             armed: true,
         };
+        let live = Live::new(&self.live, server, &id);
 
-        let shell = match backend {
-            Backend::Remote(host) => {
+        let shell = match (&**backend, exec) {
+            (Backend::Remote(host), Some(target)) => {
+                let (handle, stream) = host
+                    .docker()
+                    .open_exec(target, size.cols, size.rows)
+                    .await?;
+                Shell::Exec(handle, stream, size)
+            }
+            (Backend::Remote(host), None) => {
                 let (reader, writer) = host
                     .session()
                     .open_shell(size)
@@ -130,7 +190,18 @@ impl Terminals {
                     .map_err(|e| CommandError::from(nem_remote::RemoteError::Ssh(e)))?;
                 Shell::Remote(reader, writer)
             }
-            Backend::Mock(_) => Shell::Demo(DemoShell::default()),
+            (Backend::Mock(mock), Some(target)) => {
+                let c = mock.inspect_container(&target.container).await?;
+                if c.state != ContainerState::Running {
+                    return Err(DockerError::Api {
+                        status: 409,
+                        message: format!("container {} is not running", c.name),
+                    }
+                    .into());
+                }
+                Shell::Demo(DemoShell::in_container(&c.id, target.user.as_deref()))
+            }
+            (Backend::Mock(_), None) => Shell::Demo(DemoShell::default()),
         };
 
         let (tx, rx) = mpsc::unbounded_channel();
@@ -153,17 +224,24 @@ impl Terminals {
         reservation.armed = false;
 
         if aborted {
-            if let Shell::Remote(_, writer) = shell {
-                writer.close().await;
+            match shell {
+                Shell::Remote(_, writer) => writer.close().await,
+                Shell::Exec(handle, ..) => hang_up(backend, &handle).await,
+                Shell::Demo(_) => {}
             }
             return Err(CommandError::not_connected(server));
         }
 
         let open = self.open.clone();
         let task_id = id.clone();
+        let backend = backend.clone();
         tokio::spawn(async move {
+            let _live = live;
             match shell {
                 Shell::Remote(reader, writer) => run_remote(reader, writer, rx, &emit).await,
+                Shell::Exec(handle, stream, size) => {
+                    run_exec(&backend, handle, stream, size, rx, &emit).await;
+                }
                 Shell::Demo(demo) => run_demo(demo, rx, &emit).await,
             }
             emit(TerminalEvent::Closed);
@@ -207,6 +285,45 @@ impl Terminals {
         });
     }
 
+    /// Like [`close_server`](Self::close_server), then waits a moment for the
+    /// shells to end: container shells are hung up over the connection that
+    /// is about to close.
+    pub async fn close_server_and_wait(&self, server: &ServerId) {
+        self.close_server(server);
+        self.wait_gone(|s| s == server).await;
+    }
+
+    /// Closes every terminal and waits like
+    /// [`close_server_and_wait`](Self::close_server_and_wait) (on quit).
+    pub async fn close_all_and_wait(&self) {
+        for (_, entry) in self.lock().drain() {
+            if let Slot::Open(tx) = entry.slot {
+                let _ = tx.send(Command::Close);
+            }
+        }
+        self.wait_gone(|_| true).await;
+    }
+
+    /// Waits for terminals closed just before (by the UI, say) and for those
+    /// still opening too, not only for the ones in `open`.
+    async fn wait_gone(&self, of: impl Fn(&ServerId) -> bool) {
+        let live: Vec<_> = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|(server, _)| of(server))
+            .map(|(_, gone)| gone.clone())
+            .collect();
+        let ended = async {
+            for mut gone in live {
+                // Fails once `Live` is dropped; nothing is ever sent.
+                while gone.changed().await.is_ok() {}
+            }
+        };
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, ended).await;
+    }
+
     #[cfg(test)]
     pub fn count(&self, server: &ServerId) -> usize {
         self.lock().values().filter(|e| e.server == *server).count()
@@ -218,9 +335,9 @@ impl Terminals {
             CommandError::new("terminalClosed", format!("terminal {id} is closed"))
         })?;
         match &entry.slot {
-            Slot::Open(tx) => tx
-                .send(cmd)
-                .map_err(|_| CommandError::new("terminalClosed", format!("terminal {id} is closed"))),
+            Slot::Open(tx) => tx.send(cmd).map_err(|_| {
+                CommandError::new("terminalClosed", format!("terminal {id} is closed"))
+            }),
             Slot::Opening => Err(CommandError::new(
                 "terminalClosed",
                 format!("terminal {id} is not ready"),
@@ -236,6 +353,8 @@ impl Terminals {
 
 enum Shell {
     Remote(ShellReader, ShellWriter),
+    /// With the size it was opened at.
+    Exec(ExecHandle, ExecStream, PtySize),
     Demo(DemoShell),
 }
 
@@ -306,13 +425,129 @@ async fn run_remote(
     }
 }
 
+fn remote(backend: &Backend) -> Option<&RemoteHost> {
+    match backend {
+        Backend::Remote(host) => Some(host),
+        Backend::Mock(_) => None,
+    }
+}
+
+/// Ends a container shell nobody is attached to any more.
+async fn hang_up(backend: &Backend, exec: &ExecHandle) {
+    if let Some(host) = remote(backend)
+        && let Err(e) = host.docker().hangup_exec(exec).await
+    {
+        tracing::debug!(error = %e, "could not hang up the container shell");
+    }
+}
+
+async fn run_exec(
+    backend: &Arc<Backend>,
+    exec: ExecHandle,
+    stream: ExecStream,
+    size: PtySize,
+    mut rx: mpsc::UnboundedReceiver<Command>,
+    emit: &(impl Fn(TerminalEvent) -> bool + Send + Sync),
+) {
+    // Resizes are separate requests: a task of their own keeps them from
+    // holding up keystrokes, and only the latest size matters.
+    let (resize, sizes) = watch::channel(size);
+    tokio::spawn(resize_exec(backend.clone(), exec.clone(), sizes));
+
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let mut text = Utf8Stream::default();
+    let mut buf = vec![0u8; 16 * 1024];
+    // Written alongside reading: a shell echoing a long paste stops taking
+    // input until its output is read.
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        tokio::select! {
+            read = reader.read(&mut buf) => match read {
+                Ok(n @ 1..) => {
+                    let data = text.push(&buf[..n]);
+                    if !data.is_empty() && !emit(TerminalEvent::Output { data }) {
+                        break;
+                    }
+                }
+                Ok(0) | Err(_) => {
+                    if let Err(e) = read {
+                        tracing::debug!(error = %e, "container terminal stream ended");
+                    }
+                    let rest = text.finish();
+                    if !rest.is_empty() {
+                        emit(TerminalEvent::Output { data: rest });
+                    }
+                    match exit_code(backend, &exec).await {
+                        Ok(Some(code)) => {
+                            emit(TerminalEvent::Exit { code: u32::try_from(code).ok(), signal: None });
+                        }
+                        // Only the stream broke: nobody can reach the shell.
+                        Ok(None) => hang_up(backend, &exec).await,
+                        Err(e) => {
+                            tracing::debug!(error = %e, "no exit code for the container shell");
+                        }
+                    }
+                    return;
+                }
+            },
+            written = writer.write(&pending), if !pending.is_empty() => match written {
+                Ok(n @ 1..) => {
+                    pending.drain(..n);
+                }
+                _ => {
+                    tracing::warn!("container terminal input failed");
+                    break;
+                }
+            },
+            cmd = rx.recv() => match cmd {
+                Some(Command::Input(bytes)) => pending.extend(bytes),
+                Some(Command::Resize(size)) => {
+                    let _ = resize.send(size);
+                }
+                Some(Command::Close) | None => break,
+            },
+        }
+    }
+    hang_up(backend, &exec).await;
+}
+
+/// Applies the latest size until the terminal ends. The first one is sent
+/// too: daemons before API 1.42 ignore the size given at start.
+async fn resize_exec(backend: Arc<Backend>, exec: ExecHandle, mut sizes: watch::Receiver<PtySize>) {
+    let Some(host) = remote(&backend) else { return };
+    loop {
+        let size = *sizes.borrow_and_update();
+        if let Err(e) = host.docker().resize_exec(&exec, size.cols, size.rows).await {
+            tracing::debug!(error = %e, "container terminal resize failed");
+        }
+        if sizes.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// `None` when the shell still runs. Asked a few times: the stream may end
+/// just before the daemon records the exit.
+async fn exit_code(backend: &Backend, exec: &ExecHandle) -> Result<Option<i64>, DockerError> {
+    let Some(host) = remote(backend) else {
+        return Ok(None);
+    };
+    for _ in 0..5 {
+        if let Some(code) = host.docker().exec_exit_code(exec).await? {
+            return Ok(Some(code));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(None)
+}
+
 async fn run_demo(
     mut shell: DemoShell,
     mut rx: mpsc::UnboundedReceiver<Command>,
     emit: &(impl Fn(TerminalEvent) -> bool + Send + Sync),
 ) {
     if !emit(TerminalEvent::Output {
-        data: DemoShell::banner(),
+        data: shell.banner(),
     }) {
         return;
     }
@@ -387,18 +622,53 @@ impl Utf8Stream {
 }
 
 /// A line-editing toy shell for demo servers.
-#[derive(Default)]
 struct DemoShell {
     line: String,
+    user: String,
+    host: String,
+    prompt: String,
+    /// Printed when the shell exits.
+    bye: &'static str,
 }
 
 const DEMO_PROMPT: &str = "\x1b[32mdemo@sample-host\x1b[0m:\x1b[34m~\x1b[0m$ ";
 
+impl Default for DemoShell {
+    fn default() -> Self {
+        Self {
+            line: String::new(),
+            user: "demo".into(),
+            host: "sample-host".into(),
+            prompt: DEMO_PROMPT.into(),
+            bye: "logout",
+        }
+    }
+}
+
 impl DemoShell {
-    fn banner() -> String {
+    /// A shell in a sample container, as `docker exec` shows it.
+    fn in_container(id: &str, user: Option<&str>) -> Self {
+        let user = user.map_or("root", |u| u.split(':').next().unwrap_or(u));
+        let host = id.get(..12).unwrap_or(id);
+        let sign = if matches!(user, "root" | "0") {
+            '#'
+        } else {
+            '$'
+        };
+        Self {
+            line: String::new(),
+            user: user.into(),
+            host: host.into(),
+            prompt: format!("{user}@{host}:/{sign} "),
+            bye: "exit",
+        }
+    }
+
+    fn banner(&self) -> String {
         format!(
             "Demo server: this terminal runs a built-in sample shell, not a real host.\r\n\
-             Type \x1b[1mhelp\x1b[0m for the commands it knows.\r\n\r\n{DEMO_PROMPT}"
+             Type \x1b[1mhelp\x1b[0m for the commands it knows.\r\n\r\n{}",
+            self.prompt
         )
     }
 
@@ -418,9 +688,9 @@ impl DemoShell {
                     let line = std::mem::take(&mut self.line);
                     match self.run(line.trim()) {
                         Some(output) => out.push_str(&output),
-                        None => return (out + "logout\r\n", true),
+                        None => return (out + self.bye + "\r\n", true),
                     }
-                    out.push_str(DEMO_PROMPT);
+                    out.push_str(&self.prompt);
                 }
                 '\x7f' | '\x08' => {
                     if self.line.pop().is_some() {
@@ -430,9 +700,9 @@ impl DemoShell {
                 '\x03' => {
                     self.line.clear();
                     out.push_str("^C\r\n");
-                    out.push_str(DEMO_PROMPT);
+                    out.push_str(&self.prompt);
                 }
-                '\x04' if self.line.is_empty() => return (out + "logout\r\n", true),
+                '\x04' if self.line.is_empty() => return (out + self.bye + "\r\n", true),
                 // Escape sequences (arrows…): ignored, with their tail.
                 '\x1b' => {
                     if chars.peek() == Some(&'[') || chars.peek() == Some(&'O') {
@@ -462,10 +732,10 @@ impl DemoShell {
             "exit" | "logout" => return None,
             "help" => "Commands: help, echo, whoami, hostname, uname, date, clear, exit\r\n".into(),
             "echo" => format!("{args}\r\n"),
-            "whoami" => "demo\r\n".into(),
-            "hostname" => "sample-host\r\n".into(),
+            "whoami" => format!("{}\r\n", self.user),
+            "hostname" => format!("{}\r\n", self.host),
             "uname" if args.contains("-a") => {
-                "Linux sample-host 6.8.0 #1 SMP x86_64 GNU/Linux\r\n".into()
+                format!("Linux {} 6.8.0 #1 SMP x86_64 GNU/Linux\r\n", self.host)
             }
             "uname" => "Linux\r\n".into(),
             "date" => "Sun Dec 20 09:00:00 UTC 2026\r\n".into(),
@@ -477,8 +747,6 @@ impl DemoShell {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use nem_docker::mock::MockDocker;
 
     use super::*;
@@ -544,10 +812,10 @@ mod tests {
     async fn demo_terminal_round_trip() {
         let terms = Terminals::default();
         let server = ServerId::new("demo");
-        let backend = Backend::Mock(MockDocker::sample_small_host("demo"));
+        let backend = Arc::new(Backend::Mock(MockDocker::sample_small_host("demo")));
         let (events, emit) = collector();
         let id = terms
-            .open(&server, &backend, PtySize::clamped(80, 24), emit)
+            .open(&server, &backend, None, PtySize::clamped(80, 24), emit)
             .await
             .unwrap();
         assert_eq!(terms.count(&server), 1);
@@ -579,19 +847,19 @@ mod tests {
     async fn terminals_are_limited_and_closed_per_server() {
         let terms = Terminals::default();
         let server = ServerId::new("demo");
-        let backend = Backend::Mock(MockDocker::sample_small_host("demo"));
+        let backend = Arc::new(Backend::Mock(MockDocker::sample_small_host("demo")));
         let mut all = Vec::new();
         for _ in 0..MAX_PER_SERVER {
             let (events, emit) = collector();
             terms
-                .open(&server, &backend, PtySize::clamped(80, 24), emit)
+                .open(&server, &backend, None, PtySize::clamped(80, 24), emit)
                 .await
                 .unwrap();
             all.push(events);
         }
         let (_, emit) = collector();
         let err = terms
-            .open(&server, &backend, PtySize::clamped(80, 24), emit)
+            .open(&server, &backend, None, PtySize::clamped(80, 24), emit)
             .await
             .unwrap_err();
         assert_eq!(err.code, "terminalLimit");
@@ -620,7 +888,7 @@ mod tests {
         let (events, emit) = collector();
         let term = state
             .terminals
-            .open(&id, &backend, PtySize::clamped(100, 30), emit)
+            .open(&id, &backend, None, PtySize::clamped(100, 30), emit)
             .await
             .unwrap();
 
@@ -650,6 +918,293 @@ mod tests {
         state.disconnect(&id).await;
     }
 
+    /// `docker exec` over the Engine API; same host as above.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn exec_on_local_test_server() {
+        use crate::state::{AppState, DEV_SERVER_ID, Options};
+
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+        let backend = state.backend(&id).await.unwrap();
+        let output = |e: &[TerminalEvent]| -> String {
+            e.iter()
+                .filter_map(|e| match e {
+                    TerminalEvent::Output { data } => Some(data.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let target = |container: &str, shell: Option<&str>, user: Option<&str>| ExecTarget {
+            container: container.into(),
+            shell: shell.map(Into::into),
+            user: user.map(Into::into),
+        };
+        let open = async |target: ExecTarget| {
+            let (events, emit) = collector();
+            let term = state
+                .terminals
+                .open(
+                    &id,
+                    &backend,
+                    Some(&target),
+                    PtySize::clamped(100, 30),
+                    emit,
+                )
+                .await?;
+            Ok::<_, CommandError>((term, events))
+        };
+
+        // Size, resize, user, exit code.
+        let (term, events) = open(target("shop-api-web-1", None, Some("nginx")))
+            .await
+            .unwrap();
+        let send = |term: &str, s: &str| state.terminals.input(term, s.into()).unwrap();
+        send(&term, "stty size; echo \"$(id -un)-$((40+2))\"\r");
+        wait_for(&events, |e| output(e).contains("nginx-42")).await;
+        assert!(output(&events.lock().unwrap()).contains("30 100"));
+        state
+            .terminals
+            .resize(&term, PtySize::clamped(120, 40))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        send(&term, "stty size\r");
+        wait_for(&events, |e| output(e).contains("40 120")).await;
+        send(&term, "exit 3\r");
+        wait_for(&events, |e| e.last() == Some(&TerminalEvent::Closed)).await;
+        assert!(events.lock().unwrap().contains(&TerminalEvent::Exit {
+            code: Some(3),
+            signal: None,
+        }));
+
+        // Closing a terminal ends its shell and what runs in front of it.
+        let (watcher, seen) = open(target("shop-api-worker-1", None, None)).await.unwrap();
+        let (closed, events) = open(target("shop-api-worker-1", None, None)).await.unwrap();
+        send(&closed, "echo up-$((1+1)); sleep 7654\r");
+        wait_for(&events, |e| output(e).contains("up-2")).await;
+        state.terminals.close(&closed);
+        wait_for(&events, |e| e.last() == Some(&TerminalEvent::Closed)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        send(
+            &watcher,
+            "echo \"left=$(ps | grep -c '[s]leep 7654')=$((3+4))\"\r",
+        );
+        wait_for(&seen, |e| output(e).contains("left=0=7")).await;
+
+        // A shell that is not in the image, and a stopped container.
+        match open(target("shop-api-worker-1", Some("/bin/nope"), None)).await {
+            Err(e) => assert!(e.message.contains("nope"), "{e:?}"),
+            Ok((_, events)) => {
+                wait_for(&events, |e| e.last() == Some(&TerminalEvent::Closed)).await;
+                let out = output(&events.lock().unwrap());
+                assert!(out.contains("nope"), "{out:?}");
+            }
+        }
+        let err = open(target("backup-nightly", None, None))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "dockerConflict");
+
+        // As the UI disconnects: it closes the terminals first. One runs a
+        // program that cannot read the hang-up script.
+        let (shell, events) = open(target("shop-api-worker-1", None, None)).await.unwrap();
+        send(&shell, "echo up-$((1+1)); sleep 6543\r");
+        wait_for(&events, |e| output(e).contains("up-2")).await;
+        let (cat, events) = open(target("shop-api-worker-1", Some("tee"), None))
+            .await
+            .unwrap();
+        send(&cat, "hello\r");
+        wait_for(&events, |e| output(e).contains("hello")).await;
+        state.terminals.close(&shell);
+        state.terminals.close(&cat);
+        state.disconnect(&id).await;
+
+        state.connect(&id).await.expect("connect again");
+        let backend = state.backend(&id).await.unwrap();
+        let top = remote(&backend)
+            .unwrap()
+            .session()
+            .exec("docker top shop-api-worker-1")
+            .await
+            .unwrap();
+        assert!(top.success());
+        let top = top.stdout_trimmed();
+        assert!(!top.contains("sleep 6543") && !top.contains("tee"), "{top}");
+        state.disconnect(&id).await;
+    }
+
+    /// The same stream through `docker system dial-stdio`, and a disconnect
+    /// that ends the shells it leaves behind.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn exec_over_dial_stdio_on_local_test_server() {
+        use crate::state::{AppState, DEV_SERVER_ID, Options};
+
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        let mut profile = state.profile(&id).unwrap();
+        profile.transport = nem_core::TransportPreference::DialStdio;
+        let nem_core::AuthMethod::KeyFile { path } = &profile.auth else {
+            panic!("the test host uses a key file");
+        };
+        let auth = nem_ssh::SshAuth::KeyFile {
+            path: path.into(),
+            passphrase: None,
+        };
+        let policy = nem_remote::HostKeyPolicy::TrustOnFirstUse;
+        let host = nem_remote::connect(&profile, auth, policy).await.unwrap();
+        let backend = Arc::new(Backend::Remote(host));
+        let target = ExecTarget {
+            container: "shop-api-worker-1".into(),
+            ..Default::default()
+        };
+
+        let terms = Terminals::default();
+        let (events, emit) = collector();
+        let term = terms
+            .open(
+                &id,
+                &backend,
+                Some(&target),
+                PtySize::clamped(100, 30),
+                emit,
+            )
+            .await
+            .unwrap();
+        terms
+            .input(&term, "echo nem-$((40+2)); sleep 8765\r".into())
+            .unwrap();
+        wait_for(&events, |e| {
+            e.iter()
+                .any(|e| matches!(e, TerminalEvent::Output { data } if data.contains("nem-42")))
+        })
+        .await;
+
+        let host = remote(&backend).unwrap();
+        terms.close_server_and_wait(&id).await;
+
+        // Only the stream breaks: the shell behind it must not stay.
+        let (events, emit) = collector();
+        let size = PtySize::clamped(100, 30);
+        let term = terms
+            .open(&id, &backend, Some(&target), size, emit)
+            .await
+            .unwrap();
+        terms
+            .input(&term, "echo nem-$((40+3)); sleep 9876\r".into())
+            .unwrap();
+        wait_for(&events, |e| {
+            e.iter()
+                .any(|e| matches!(e, TerminalEvent::Output { data } if data.contains("nem-43")))
+        })
+        .await;
+        // KILL: the Docker CLI holds on to its stream after a TERM.
+        let killed = host.session().exec("pkill -9 -f '[d]ial-stdio'").await;
+        assert!(killed.unwrap().success());
+        wait_for(&events, |e| e.last() == Some(&TerminalEvent::Closed)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let ps = host
+            .session()
+            .exec("docker top shop-api-worker-1")
+            .await
+            .unwrap();
+        assert!(ps.success());
+        for left in ["sleep 8765", "sleep 9876"] {
+            assert!(!ps.stdout_trimmed().contains(left), "{left}");
+        }
+        host.disconnect().await;
+    }
+
+    /// The UI closes the terminals itself right before it disconnects.
+    #[tokio::test]
+    async fn waits_for_terminals_that_are_already_closed() {
+        let terms = Terminals::default();
+        let server = ServerId::new("demo");
+        let other = Live::new(&terms.live, &ServerId::new("other"), "term-8");
+        for all in [false, true] {
+            let ending = Live::new(&terms.live, &server, "term-9");
+            let started = std::time::Instant::now();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                drop(ending);
+            });
+            if all {
+                // Never ends: the wait gives up.
+                terms.close_all_and_wait().await;
+                assert!(started.elapsed() >= CLOSE_TIMEOUT);
+            } else {
+                terms.close_server_and_wait(&server).await;
+                assert!(started.elapsed() >= Duration::from_millis(200));
+                assert!(started.elapsed() < CLOSE_TIMEOUT);
+            }
+        }
+        drop(other);
+        assert!(terms.live.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn demo_exec_needs_a_running_container() {
+        let terms = Terminals::default();
+        let server = ServerId::new("demo");
+        let mock = MockDocker::sample_small_host("demo");
+        let id = mock
+            .list_containers(true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|c| c.state == ContainerState::Running)
+            .unwrap()
+            .id;
+        let backend = Arc::new(Backend::Mock(mock));
+        let mut target = ExecTarget {
+            container: id.clone(),
+            ..Default::default()
+        };
+        let size = PtySize::clamped(80, 24);
+
+        let (events, emit) = collector();
+        terms
+            .open(&server, &backend, Some(&target), size, emit)
+            .await
+            .unwrap();
+        let prompt = format!("root@{}:/# ", &id[..12]);
+        wait_for(&events, |e| {
+            matches!(e.first(), Some(TerminalEvent::Output { data }) if data.ends_with(&prompt))
+        })
+        .await;
+
+        let Backend::Mock(mock) = &*backend else {
+            unreachable!()
+        };
+        mock.container_action(&id, nem_core::ContainerAction::Stop)
+            .await
+            .unwrap();
+        let (_, emit) = collector();
+        let err = terms
+            .open(&server, &backend, Some(&target), size, emit)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerConflict");
+
+        target.shell = Some("sh -c id".into());
+        let (_, emit) = collector();
+        let err = terms
+            .open(&server, &backend, Some(&target), size, emit)
+            .await
+            .unwrap_err();
+        assert_eq!((err.code, err.field), ("invalid", Some("shell")));
+        // Failed opens give their slot back.
+        assert_eq!(terms.count(&server), 1);
+    }
+
     #[tokio::test]
     async fn disconnect_closes_server_terminals() {
         use crate::state::{AppState, Options};
@@ -673,7 +1228,7 @@ mod tests {
         let (events, emit) = collector();
         state
             .terminals
-            .open(&id, &backend, PtySize::clamped(80, 24), emit)
+            .open(&id, &backend, None, PtySize::clamped(80, 24), emit)
             .await
             .unwrap();
         assert_eq!(state.terminals.count(&id), 1);
@@ -697,7 +1252,7 @@ mod tests {
             handles.push(tokio::spawn(async move {
                 let (_, emit) = collector();
                 terms
-                    .open(&server, &backend, PtySize::clamped(80, 24), emit)
+                    .open(&server, &backend, None, PtySize::clamped(80, 24), emit)
                     .await
             }));
         }

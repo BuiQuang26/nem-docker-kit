@@ -27,7 +27,7 @@
   },
   "server": {
     "production": "PRODUCTION",
-    "terminal": "Terminal SSH",
+    "terminal": "Terminal",
     "prune": "Dọn dẹp (prune)",
     "run": "Chạy container",
     "connect": "Kết nối",
@@ -75,6 +75,19 @@
     "exited": "[shell đã thoát với mã {{code}}]",
     "killed": "[shell bị dừng bởi tín hiệu {{signal}}]",
     "closedNote": "[phiên đã đóng]"
+  },
+  "exec": {
+    "title": "Mở terminal trong {{name}}",
+    "openWith": "Mở terminal với…",
+    "shell": "Shell",
+    "shellPlaceholder": "tự chọn: bash, không có thì sh",
+    "shellError": "Chỉ nhập tên hoặc đường dẫn shell, không kèm tham số.",
+    "user": "User",
+    "userPlaceholder": "mặc định của container",
+    "userError": "Nhập user hoặc user:group (tên hoặc ID).",
+    "open": "Mở terminal",
+    "notRunning": "Container phải đang chạy mới mở được terminal.",
+    "tabTitle": "Shell trong container {{name}}"
   },
   "tabs": {
     "label": "Tài nguyên",
@@ -420,7 +433,6 @@
       "inspect": "Inspect",
       "env": "Biến môi trường",
       "mounts": "Mounts & Network",
-      "terminal": "Terminal",
       "files": "Files"
     },
     "sideLabel": "Thông số",
@@ -1000,7 +1012,9 @@
     "containerCount_other": "{{count}} container",
     "editServer": "Sửa server: {{name}}",
     "openTerminal": "Mở SSH terminal: {{name}}",
-    "hideTerminal": "Ẩn SSH terminal: {{name}}",
+    "execContainer": "Mở terminal trong container: {{name}}",
+    "showTerminal": "Hiện terminal: {{name}}",
+    "hideTerminal": "Ẩn terminal: {{name}}",
     "newTerminalTab": "Mở thêm tab SSH terminal: {{name}}",
     "connectServer": "Kết nối tới {{name}}",
     "disconnectServer": "Ngắt kết nối {{name}}",

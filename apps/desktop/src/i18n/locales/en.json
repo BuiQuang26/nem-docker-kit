@@ -27,7 +27,7 @@
   },
   "server": {
     "production": "PRODUCTION",
-    "terminal": "SSH terminal",
+    "terminal": "Terminal",
     "prune": "Prune",
     "run": "Run container",
     "connect": "Connect",
@@ -75,6 +75,19 @@
     "exited": "[shell exited with code {{code}}]",
     "killed": "[shell killed by signal {{signal}}]",
     "closedNote": "[session closed]"
+  },
+  "exec": {
+    "title": "Open terminal in {{name}}",
+    "openWith": "Open terminal with…",
+    "shell": "Shell",
+    "shellPlaceholder": "automatic: bash, else sh",
+    "shellError": "Enter only a shell name or path, without arguments.",
+    "user": "User",
+    "userPlaceholder": "the container's default",
+    "userError": "Enter user or user:group (names or IDs).",
+    "open": "Open terminal",
+    "notRunning": "The container must be running to open a terminal.",
+    "tabTitle": "Shell in container {{name}}"
   },
   "tabs": {
     "label": "Resources",
@@ -420,7 +433,6 @@
       "inspect": "Inspect",
       "env": "Environment",
       "mounts": "Mounts & Network",
-      "terminal": "Terminal",
       "files": "Files"
     },
     "sideLabel": "Figures",
@@ -1003,7 +1015,9 @@
     "containerCount_other": "{{count}} containers",
     "editServer": "Edit server: {{name}}",
     "openTerminal": "Open SSH terminal: {{name}}",
-    "hideTerminal": "Hide SSH terminal: {{name}}",
+    "execContainer": "Open terminal in container: {{name}}",
+    "showTerminal": "Show terminal: {{name}}",
+    "hideTerminal": "Hide terminal: {{name}}",
     "newTerminalTab": "New SSH terminal tab: {{name}}",
     "connectServer": "Connect to {{name}}",
     "disconnectServer": "Disconnect {{name}}",

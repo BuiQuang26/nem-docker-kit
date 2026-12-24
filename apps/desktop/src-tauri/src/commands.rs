@@ -3,11 +3,11 @@
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
     ComposeSaved, ConnectionState, ContainerAction, ContainerDetail, ContainerGroup,
-    ContainerStats, DiskUsage, DockerEvent, EventsPage, EventsQuery, HostStats, ImageDetail,
-    ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
-    NetworkSummary, NetworksRemoved, PullResult, ServerId, ServerInfo, ServerProfile, VolumeCreate,
-    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose,
-    is_valid_volume_name,
+    ContainerStats, DiskUsage, DockerEvent, EventsPage, EventsQuery, ExecTarget, HostStats,
+    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerId, ServerInfo,
+    ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    group_by_compose, is_valid_volume_name,
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
@@ -513,12 +513,13 @@ pub async fn import_ssh_config() -> Result<Vec<SshConfigHost>, CommandError> {
         .map_err(|e| CommandError::new("sshConfig", e.to_string()))
 }
 
-/// Opens an SSH terminal on a connected server; its output arrives on
-/// `on_event`. Returns the terminal id for the calls below.
+/// Opens an SSH terminal on a connected server, or a shell in one of its
+/// containers when `exec` is given; its output arrives on `on_event`. Returns the terminal id for the calls below.
 #[tauri::command]
 pub async fn open_terminal(
     state: State<'_, AppState>,
     server_id: ServerId,
+    exec: Option<ExecTarget>,
     cols: u16,
     rows: u16,
     on_event: Channel<TerminalEvent>,
@@ -530,6 +531,7 @@ pub async fn open_terminal(
         .open(
             &server_id,
             &backend,
+            exec.as_ref(),
             PtySize::clamped(cols, rows),
             move |event| on_event.send(event).is_ok(),
         )

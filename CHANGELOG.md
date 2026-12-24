@@ -17,6 +17,14 @@ While the version is `0.x`, minor releases may contain breaking changes.
   Palette actions. Keeps running while switching servers or screens, can
   reconnect after the shell exits, and closes when the server disconnects.
   Demo servers get a built-in sample shell.
+- Container terminal (`docker exec`): an interactive shell in a running
+  container, opened from the container page, the row menu or the Command
+  Palette. Picks `bash`, else `sh`, or the shell and user you choose. Opens as
+  a tab next to the SSH shells (they share the limit of 4 per server); closing
+  the tab also ends the shell inside the container.
+- Vietnamese and CJK input methods work in the terminal on macOS: the built-in
+  Telex/VNI and other system input methods, plus third-party ones such as EVKey
+  and OpenKey.
 
 ## [0.1.0] - 2026-12-20
 

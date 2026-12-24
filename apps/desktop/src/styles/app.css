@@ -3144,6 +3144,9 @@ fieldset.ipam legend {
   display: none;
 }
 .terminal-tab {
+  flex-shrink: 0;
+  /* Room for the sticky "+" when scrolled into view. */
+  scroll-margin-right: 32px;
   display: inline-flex;
   align-items: center;
   border-radius: var(--radius-sm);
@@ -3207,15 +3210,22 @@ fieldset.ipam legend {
   background: var(--warn);
 }
 .terminal-add-tab {
+  position: sticky;
+  right: 0;
+  background: var(--bg-sidebar);
   width: 26px;
   height: 26px;
   flex-shrink: 0;
 }
 .terminal-add-tab:disabled {
-  opacity: 0.4;
+  /* Not opacity: tabs scroll underneath. */
+  opacity: 1;
+  color: var(--border-dashed);
   cursor: not-allowed;
 }
 .terminal-address {
+  /* Gives way before the tabs do. */
+  flex-shrink: 1000;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3433,4 +3443,16 @@ fieldset.ipam legend {
   .events-toggles {
     margin-left: 0;
   }
+}
+
+/* ---------- Container shell (docker exec) ---------- */
+
+.terminal-tab-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.popover button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }

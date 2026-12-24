@@ -40,7 +40,7 @@ pub struct HttpDocker<C: Connector> {
     conn: Mutex<Option<SendRequest<Full<Bytes>>>>,
     /// API version negotiated with the daemon (`ApiVersion` of `/version`).
     api_version: Mutex<Option<String>>,
-    timeout: Duration,
+    pub(crate) timeout: Duration,
 }
 
 impl<C: Connector> HttpDocker<C> {
@@ -85,7 +85,7 @@ impl<C: Connector> HttpDocker<C> {
     }
 
     /// Path prefixed with the negotiated API version, e.g. `/v1.47/info`.
-    async fn versioned(&self, path: &str) -> Result<String, DockerError> {
+    pub(crate) async fn versioned(&self, path: &str) -> Result<String, DockerError> {
         if let Some(v) = self.api_version.lock().await.as_ref() {
             return Ok(format!("/v{v}{path}"));
         }
@@ -167,10 +167,11 @@ impl<C: Connector> HttpDocker<C> {
     /// A long request (pull, prune) on a connection of its own, so the
     /// shared one stays free for the screens' polling meanwhile. Never
     /// retried: it is not a GET.
-    async fn request_alone(
+    pub(crate) async fn request_alone(
         &self,
         method: Method,
         path: &str,
+        body: Bytes,
         timeout: Duration,
     ) -> Result<Bytes, DockerError> {
         let run = async {
@@ -180,7 +181,7 @@ impl<C: Connector> HttpDocker<C> {
                 .await
                 .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?;
             let resp = sender
-                .send_request(build_request(&method, path, Bytes::new())?)
+                .send_request(build_request(&method, path, body)?)
                 .await
                 .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?;
             read_response(path, resp).await
@@ -204,7 +205,7 @@ impl<C: Connector> HttpDocker<C> {
     }
 }
 
-fn build_request(
+pub(crate) fn build_request(
     method: &Method,
     path: &str,
     body: Bytes,
@@ -221,7 +222,7 @@ fn build_request(
         .map_err(|e| DockerError::Transport(e.to_string()))
 }
 
-async fn read_response(
+pub(crate) async fn read_response(
     path: &str,
     resp: hyper::Response<hyper::body::Incoming>,
 ) -> Result<Bytes, DockerError> {
@@ -474,7 +475,12 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             ))
             .await?;
         let body = self
-            .request_alone(Method::POST, &path, Duration::from_secs(PULL_TIMEOUT_SECS))
+            .request_alone(
+                Method::POST,
+                &path,
+                Bytes::new(),
+                Duration::from_secs(PULL_TIMEOUT_SECS),
+            )
             .await?;
         image::pull_result_from_stream(&reference, &body)
     }
@@ -501,7 +507,12 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             ))
             .await?;
         let body = self
-            .request_alone(Method::POST, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
+            .request_alone(
+                Method::POST,
+                &path,
+                Bytes::new(),
+                Duration::from_secs(PRUNE_TIMEOUT_SECS),
+            )
             .await?;
         image::pruned_from_json(&body)
     }
@@ -515,7 +526,12 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         // older daemons ignore it and answer everything.
         let path = self.versioned("/system/df?type=volume").await?;
         let body = self
-            .request_alone(Method::GET, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
+            .request_alone(
+                Method::GET,
+                &path,
+                Bytes::new(),
+                Duration::from_secs(PRUNE_TIMEOUT_SECS),
+            )
             .await?;
         volume::usage_from_df(&body)
     }
@@ -570,7 +586,12 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             });
         }
         let body = self
-            .request_alone(Method::POST, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
+            .request_alone(
+                Method::POST,
+                &path,
+                Bytes::new(),
+                Duration::from_secs(PRUNE_TIMEOUT_SECS),
+            )
             .await?;
         volume::pruned_from_json(&body)
     }
@@ -648,7 +669,12 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
     async fn prune_networks(&self) -> Result<NetworksRemoved, DockerError> {
         let path = self.versioned("/networks/prune").await?;
         let body = self
-            .request_alone(Method::POST, &path, Duration::from_secs(PRUNE_TIMEOUT_SECS))
+            .request_alone(
+                Method::POST,
+                &path,
+                Bytes::new(),
+                Duration::from_secs(PRUNE_TIMEOUT_SECS),
+            )
             .await?;
         network::pruned_from_json(&body)
     }

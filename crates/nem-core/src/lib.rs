@@ -7,6 +7,7 @@
 pub mod compose;
 pub mod container;
 pub mod detail;
+pub mod exec;
 pub mod host;
 pub mod image;
 pub mod network;
@@ -27,6 +28,7 @@ pub use detail::{
     ContainerAction, ContainerDetail, ContainerStats, LogLine, LogStream, LogsQuery, MountInfo,
     NetworkAttachment, is_valid_container_ref,
 };
+pub use exec::ExecTarget;
 pub use host::{
     DiskPart, DiskUsage, DockerEvent, EventsPage, EventsQuery, FsUsage, HostStats, ImageSummary,
 };
