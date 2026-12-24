@@ -556,6 +556,7 @@ export function App() {
               key={overview.data.profile.id}
               serverId={overview.data.profile.id}
               serverName={overview.data.profile.name}
+              production={overview.data.profile.production}
               containers={groups.data?.flatMap((g) => g.containers)}
               volumes={volumes.data}
               networks={networks.data}

@@ -22,7 +22,9 @@ import {
   isProblemEvent,
 } from "../lib/events";
 import { formatRelative } from "../lib/format";
+import { useEventSource } from "./EventSource";
 import { Icon } from "./Icon";
+import { RowMenu } from "./RowMenu";
 import { Select } from "./Select";
 
 const WINDOWS = {
@@ -31,6 +33,8 @@ const WINDOWS = {
   "6h": 6 * 3600,
   "24h": 24 * 3600,
   "7d": 7 * 24 * 3600,
+  /** Everything the recorder saved. */
+  all: null,
 } as const;
 type WindowKey = keyof typeof WINDOWS;
 
@@ -47,6 +51,7 @@ const FRESH_MS = 4_000;
 interface Props {
   serverId: ServerId;
   serverName: string;
+  production: boolean;
   containers: ContainerSummary[] | undefined;
   volumes: VolumeSummary[] | undefined;
   networks: NetworkSummary[] | undefined;
@@ -88,6 +93,7 @@ function newestNano(events: DockerEvent[]): string | null {
 export function EventsView({
   serverId,
   serverName,
+  production,
   containers,
   volumes,
   networks,
@@ -101,7 +107,19 @@ export function EventsView({
   const uid = useId();
   const lang = i18n.resolvedLanguage ?? "vi";
 
-  const [windowKey, setWindowKey] = useState<WindowKey>("24h");
+  // Each source keeps its own window: the daemon has no "all".
+  const [windows, setWindows] = useState<{ ram: WindowKey; stored: WindowKey }>({
+    ram: "24h",
+    stored: "all",
+  });
+  /** Bumped to load again after the recorder changed. */
+  const [reload, setReload] = useState(0);
+  const { stored, source, ...recorder } = useEventSource({
+    serverId,
+    production,
+    onChanged: () => setReload((n) => n + 1),
+  });
+  const windowKey = windows[source];
   const [follow, setFollow] = useState(true);
   const [includeNoisy, setIncludeNoisy] = useState(false);
   const [kind, setKind] = useState<KindFilter>("all");
@@ -143,6 +161,7 @@ export function EventsView({
         const page = await api.listEvents(serverId, {
           windowSecs: WINDOWS[windowKey],
           includeNoisy,
+          stored,
         });
         if (gen !== fetchGenRef.current) return;
         const indexed = page.events.map(indexEvent);
@@ -163,16 +182,17 @@ export function EventsView({
         if (gen === fetchGenRef.current) setRefreshing(false);
       }
     },
-    [serverId, windowKey, includeNoisy],
+    [serverId, windowKey, includeNoisy, stored],
   );
 
   // Initial load & reload when server, time window, or noisy toggle changes.
   useEffect(() => {
     setLoaded(false);
+    setItems([]);
     setExpanded(null);
     setFreshKeys(new Set());
     void loadWindow(false);
-  }, [loadWindow]);
+  }, [loadWindow, reload]);
 
   // Live incremental polling when following is enabled.
   useEffect(() => {
@@ -192,6 +212,7 @@ export function EventsView({
           since: cursor.serverTime,
           afterNano: cursor.afterNano,
           includeNoisy,
+          stored,
         });
         if (cancelled || genAtStart !== fetchGenRef.current) return;
         const nextNano = newestNano(page.events);
@@ -250,7 +271,7 @@ export function EventsView({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [follow, loaded, serverId, includeNoisy]);
+  }, [follow, loaded, serverId, includeNoisy, stored]);
 
   // Fast resource lookups so clickable event names only link to live objects.
   const containerLookup = useMemo(() => {
@@ -394,16 +415,31 @@ export function EventsView({
         </button>
 
         <div className="inline-field">
+          <label htmlFor={`${uid}-source`}>{t("eventSource.label")}</label>
+          <Select
+            id={`${uid}-source`}
+            variant="sm"
+            value={source}
+            disabled={recorder.checking}
+            options={[
+              { value: "ram", label: t("eventSource.ram") },
+              { value: "stored", label: t("eventSource.stored") },
+            ]}
+            onChange={recorder.select}
+          />
+        </div>
+
+        <div className="inline-field">
           <label htmlFor={`${uid}-window`}>{t("events.window")}</label>
           <Select
             id={`${uid}-window`}
             variant="sm"
             value={windowKey}
-            options={(Object.keys(WINDOWS) as WindowKey[]).map((k) => ({
+            options={(Object.keys(WINDOWS) as WindowKey[]).filter((k) => stored || k !== "all").map((k) => ({
               value: k,
               label: t(`events.windows.${k}`),
             }))}
-            onChange={(v) => setWindowKey(v)}
+            onChange={(v) => setWindows((w) => ({ ...w, [source]: v }))}
           />
         </div>
 
@@ -436,8 +472,17 @@ export function EventsView({
             <Icon name="download" />
             {t("events.export")}
           </button>
+          {stored && (
+            <RowMenu
+              label={t("eventSource.menu")}
+              items={[{ label: t("eventSource.removeItem"), danger: true, onClick: recorder.askRemove }]}
+            />
+          )}
         </div>
       </div>
+
+      {recorder.banner && <div className="banners">{recorder.banner}</div>}
+      {recorder.dialogs}
 
       <div className="events-subbar">
         <div className="chips" role="group" aria-label={t("events.kindLabel")}>
@@ -463,23 +508,34 @@ export function EventsView({
             {t("events.problemsOnly")}
             {loaded && problemCount > 0 && <span className="ev-pill-count">{problemCount}</span>}
           </label>
-          <label className="check" title={t("events.includeNoisyHint")}>
-            <input
-              type="checkbox"
-              checked={includeNoisy}
-              onChange={(e) => setIncludeNoisy(e.target.checked)}
-            />
-            {t("events.includeNoisy")}
-            {loaded && !includeNoisy && hiddenNoisy > 0 && (
-              <span className="ev-pill-count ev-pill-muted">{hiddenNoisy}</span>
-            )}
-          </label>
+          {!stored && (
+            <label className="check" title={t("events.includeNoisyHint")}>
+              <input
+                type="checkbox"
+                checked={includeNoisy}
+                onChange={(e) => setIncludeNoisy(e.target.checked)}
+              />
+              {t("events.includeNoisy")}
+              {loaded && !includeNoisy && hiddenNoisy > 0 && (
+                <span className="ev-pill-count ev-pill-muted">{hiddenNoisy}</span>
+              )}
+            </label>
+          )}
         </div>
       </div>
 
       <div className="groups events-body">
         {!loaded && !error ? (
           <p className="empty">{t("loading")}</p>
+        ) : error?.code === "noEventStore" ? (
+          <div className="empty" role="status">
+            <p>{t("errors.noEventStore")}</p>
+            <p>
+              <button type="button" className="btn btn-primary" onClick={recorder.askInstall}>
+                {t("eventSource.install")}
+              </button>
+            </p>
+          </div>
         ) : error && items.length === 0 ? (
           <div className="empty" role="alert">
             <p title={error.message}>{t("events.loadError")}</p>
@@ -501,6 +557,8 @@ export function EventsView({
                       {t("events.clearFilters")}
                     </button>
                   </>
+                ) : stored ? (
+                  <p>{t("eventSource.empty")}</p>
                 ) : !includeNoisy && hiddenNoisy > 0 ? (
                   <>
                     <p>{t("events.emptyOnlyNoisy", { count: hiddenNoisy })}</p>
@@ -696,6 +754,7 @@ export function EventsView({
                   ? t("events.countTotal", { count: items.length })
                   : t("events.countFiltered", { shown: visible.length, total: items.length })}
               </span>
+              {stored && <span className="faint">{t("eventSource.limit")}</span>}
               {truncated && <span className="warn-text">{t("events.truncated")}</span>}
               <span className="spacer" />
               {lastUpdated && (

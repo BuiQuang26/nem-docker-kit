@@ -18,6 +18,7 @@ import type {
   DirListing,
   DiskUsage,
   DockerEvent,
+  EventStoreStatus,
   EventsPage,
   EventsQuery,
   FileContent,
@@ -64,9 +65,16 @@ export const api = {
     call<ContainerGroup[]>("list_container_groups", { serverId }),
   listImages: (serverId: ServerId) => call<ImageSummary[]>("list_images", { serverId }),
   diskUsage: (serverId: ServerId) => call<DiskUsage>("disk_usage", { serverId }),
-  recentEvents: (serverId: ServerId) => call<DockerEvent[]>("recent_events", { serverId }),
+  recentEvents: (serverId: ServerId, stored: boolean) =>
+    call<DockerEvent[]>("recent_events", { serverId, stored }),
   listEvents: (serverId: ServerId, query: EventsQuery) =>
     call<EventsPage>("list_events", { serverId, query }),
+  eventStoreStatus: (serverId: ServerId) =>
+    call<EventStoreStatus>("event_store_status", { serverId }),
+  installEventStore: (serverId: ServerId) =>
+    call<EventStoreStatus>("install_event_store", { serverId }),
+  removeEventStore: (serverId: ServerId, deleteEvents: boolean) =>
+    call<void>("remove_event_store", { serverId, deleteEvents }),
   hostStats: (serverId: ServerId) => call<HostStats>("host_stats", { serverId }),
   containerAction: (serverId: ServerId, containerId: string, action: ContainerAction) =>
     call<void>("container_action", { serverId, containerId, action }),

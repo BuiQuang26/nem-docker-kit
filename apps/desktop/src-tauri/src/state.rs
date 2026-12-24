@@ -6,11 +6,11 @@ use std::time::Instant;
 use nem_core::{
     ActiveTransport, AuthMethod, ComposeAction, ComposeCheck, ComposeFile, ComposeProject,
     ComposeRun, ComposeSave, ComposeSaved, ConnectionState, ContainerAction, ContainerDetail,
-    ContainerRun, ContainerStats, ContainerSummary, DirListing, DiskUsage, DockerEvent, EventsPage,
-    EventsQuery, FileContent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
-    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
-    PullResult, RunResult, ServerId, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
-    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ContainerRun, ContainerStats, ContainerSummary, DirListing, DiskUsage, DockerEvent,
+    EventStoreStatus, EventsPage, EventsQuery, FileContent, HostStats, ImageDetail, ImageSummary,
+    ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
+    NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerId, ServerInfo, ServerProfile,
+    TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
 use nem_docker::{ComposeApi, DockerApi, DockerError, Upload};
@@ -64,10 +64,14 @@ impl Backend {
         }
     }
 
-    pub async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
+    pub async fn recent_events(
+        &self,
+        limit: usize,
+        stored: bool,
+    ) -> Result<Vec<DockerEvent>, DockerError> {
         match self {
-            Self::Mock(m) => m.recent_events(limit).await,
-            Self::Remote(r) => r.recent_events(limit).await,
+            Self::Mock(m) => m.recent_events(limit, stored).await,
+            Self::Remote(r) => r.recent_events(limit, stored).await,
         }
     }
 
@@ -75,6 +79,27 @@ impl Backend {
         match self {
             Self::Mock(m) => m.list_events(query).await,
             Self::Remote(r) => r.list_events(query).await,
+        }
+    }
+
+    pub async fn event_store_status(&self) -> Result<EventStoreStatus, DockerError> {
+        match self {
+            Self::Mock(m) => m.event_store_status().await,
+            Self::Remote(r) => r.event_store_status().await,
+        }
+    }
+
+    pub async fn install_event_store(&self) -> Result<EventStoreStatus, DockerError> {
+        match self {
+            Self::Mock(m) => m.install_event_store().await,
+            Self::Remote(r) => r.install_event_store().await,
+        }
+    }
+
+    pub async fn remove_event_store(&self, delete_events: bool) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.remove_event_store(delete_events).await,
+            Self::Remote(r) => r.remove_event_store(delete_events).await,
         }
     }
 

@@ -241,6 +241,8 @@ export interface EventsQuery {
   afterNano?: string | null;
   kinds?: string[];
   includeNoisy?: boolean;
+  /** Read what the recorder saved instead of the daemon's memory. */
+  stored?: boolean;
   limit?: number | null;
 }
 
@@ -249,6 +251,15 @@ export interface EventsPage {
   serverTime: number;
   truncated: boolean;
   hiddenNoisy: number;
+}
+
+export type EventStoreState = "missing" | "recording" | "stopped" | "failing";
+
+/** The container that saves important events on the server. */
+export interface EventStoreStatus {
+  state: EventStoreState;
+  hasVolume: boolean;
+  error: string | null;
 }
 
 export interface FsUsage {

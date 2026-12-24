@@ -21,6 +21,12 @@ While the version is `0.x`, minor releases may contain breaking changes.
   replaced after asking, and keep their mode and owner. Also works on stopped
   containers and images without a shell, more slowly. Transfers show their
   progress, can be cancelled, and go on while you use other screens.
+- A second source for the Events screen: saved events. A small recorder
+  container (`nem-events`), installed on a server only after asking, keeps the
+  latest 1,000 important events in a volume, so the `exec` events of health
+  checks no longer push them out. It records while the app is closed, is shared
+  by everyone who uses the server, and also feeds the Overview. It uses the
+  Docker socket, which amounts to root access on the server.
 
 ### Removed
 

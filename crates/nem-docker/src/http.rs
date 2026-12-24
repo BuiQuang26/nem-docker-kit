@@ -14,8 +14,8 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use nem_core::{
     ContainerAction, ContainerDetail, ContainerRun, ContainerStats, ContainerSummary, DirListing,
-    DiskUsage, DockerEvent, EventsPage, EventsQuery, FileContent, ImageDetail, ImageSummary,
-    ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
+    DiskUsage, DockerEvent, EventStoreStatus, EventsPage, EventsQuery, FileContent, ImageDetail,
+    ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
     NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail,
     VolumeSummary, VolumeUsage, VolumesRemoved,
 };
@@ -26,7 +26,8 @@ use crate::{
     ALLOWED_EVENT_KINDS, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENT_WINDOW_SECS, MAX_EVENTS,
     MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, RUN_TIMEOUT_SECS, STOP_TIMEOUT_SECS,
     Upload, check_container_ref, check_image_ref, check_network_ref, check_run_spec,
-    check_volume_name, container, image, is_noisy_event, network, parse, run, volume,
+    check_volume_name, container, event_store, image, is_noisy_event, is_overview_event, network,
+    parse, run, stored_page, volume,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -42,6 +43,8 @@ pub struct HttpDocker<C: Connector> {
     /// API version negotiated with the daemon (`ApiVersion` of `/version`).
     api_version: Mutex<Option<String>>,
     pub(crate) timeout: Duration,
+    /// Stored events read so far, see [`crate::event_store`].
+    pub(crate) event_store: Mutex<Option<event_store::Cache>>,
 }
 
 impl<C: Connector> HttpDocker<C> {
@@ -51,6 +54,7 @@ impl<C: Connector> HttpDocker<C> {
             conn: Mutex::new(None),
             api_version: Mutex::new(None),
             timeout: Duration::from_secs(30),
+            event_store: Mutex::new(None),
         }
     }
 
@@ -80,7 +84,7 @@ impl<C: Connector> HttpDocker<C> {
         self.request(Method::GET, path).await
     }
 
-    async fn versioned_get(&self, path: &str) -> Result<Bytes, DockerError> {
+    pub(crate) async fn versioned_get(&self, path: &str) -> Result<Bytes, DockerError> {
         let path = self.versioned(path).await?;
         self.get(&path).await
     }
@@ -96,12 +100,12 @@ impl<C: Connector> HttpDocker<C> {
         Ok(prefixed)
     }
 
-    async fn request(&self, method: Method, path: &str) -> Result<Bytes, DockerError> {
+    pub(crate) async fn request(&self, method: Method, path: &str) -> Result<Bytes, DockerError> {
         self.request_with(method, path, Bytes::new()).await
     }
 
     /// A request with a JSON body.
-    async fn request_with(
+    pub(crate) async fn request_with(
         &self,
         method: Method,
         path: &str,
@@ -110,6 +114,15 @@ impl<C: Connector> HttpDocker<C> {
         tokio::time::timeout(self.timeout, self.request_inner(method, path, body))
             .await
             .map_err(|_| DockerError::Transport(format!("{path}: timed out")))?
+    }
+
+    /// Unix seconds on the daemon's clock. `until` of `GET /events` must not
+    /// be ahead of it, or the stream stays open until then.
+    pub(crate) async fn daemon_now(&self) -> Result<i64, DockerError> {
+        let info = parse::info_from_json(&self.versioned_get("/info").await?)?;
+        parse::unix_from_rfc3339(&info.system_time).ok_or_else(|| {
+            DockerError::Transport(format!("cannot read daemon time {:?}", info.system_time))
+        })
     }
 
     /// Whether the negotiated API version is at least `1.<minor>`.
@@ -293,13 +306,23 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         parse::disk_usage_from_json(&self.get(&path).await?)
     }
 
-    async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
-        // `until` must not be ahead of the daemon's clock, or the stream
-        // stays open until then: take "now" from the daemon itself.
-        let info = parse::info_from_json(&self.get(&self.versioned("/info").await?).await?)?;
-        let now = parse::unix_from_rfc3339(&info.system_time).ok_or_else(|| {
-            DockerError::Transport(format!("cannot read daemon time {:?}", info.system_time))
-        })?;
+    async fn recent_events(
+        &self,
+        limit: usize,
+        stored: bool,
+    ) -> Result<Vec<DockerEvent>, DockerError> {
+        if stored {
+            match self.stored_events().await {
+                Ok((mut events, _)) => {
+                    events.retain(is_overview_event);
+                    events.truncate(limit);
+                    return Ok(events);
+                }
+                Err(DockerError::NoEventStore) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let now = self.daemon_now().await?;
         let filters = events_filter();
 
         // A container in a restart loop logs thousands of events a day, so
@@ -322,10 +345,11 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
     }
 
     async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
-        let info = parse::info_from_json(&self.get(&self.versioned("/info").await?).await?)?;
-        let now = parse::unix_from_rfc3339(&info.system_time).ok_or_else(|| {
-            DockerError::Transport(format!("cannot read daemon time {:?}", info.system_time))
-        })?;
+        if query.stored {
+            let (events, now) = self.stored_events().await?;
+            return Ok(stored_page(events, now, query));
+        }
+        let now = self.daemon_now().await?;
         let since = match query.since {
             Some(s) => s.clamp(now.saturating_sub(MAX_EVENT_WINDOW_SECS), now),
             None => {
@@ -377,6 +401,18 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             truncated,
             hidden_noisy,
         })
+    }
+
+    async fn event_store_status(&self) -> Result<EventStoreStatus, DockerError> {
+        self.store_status().await
+    }
+
+    async fn install_event_store(&self) -> Result<EventStoreStatus, DockerError> {
+        self.store_install(event_store::DEFAULT_SOCKET).await
+    }
+
+    async fn remove_event_store(&self, delete_events: bool) -> Result<(), DockerError> {
+        self.store_remove(delete_events).await
     }
 
     async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {

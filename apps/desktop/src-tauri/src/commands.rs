@@ -3,11 +3,11 @@
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
     ComposeSaved, ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerRun,
-    ContainerStats, DirListing, DiskUsage, DockerEvent, EventsPage, EventsQuery, ExecTarget,
-    FileContent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
-    RunResult, ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary,
-    VolumeUsage, VolumesRemoved, group_by_compose, is_valid_volume_name,
+    ContainerStats, DirListing, DiskUsage, DockerEvent, EventStoreStatus, EventsPage, EventsQuery,
+    ExecTarget, FileContent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
+    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
+    PullResult, RunResult, ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail,
+    VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose, is_valid_volume_name,
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
@@ -89,8 +89,9 @@ pub async fn disk_usage(
 pub async fn recent_events(
     state: State<'_, AppState>,
     server_id: ServerId,
+    stored: bool,
 ) -> Result<Vec<DockerEvent>, CommandError> {
-    recent_events_impl(&state, &server_id).await
+    recent_events_impl(&state, &server_id, stored).await
 }
 
 #[tauri::command]
@@ -100,6 +101,31 @@ pub async fn list_events(
     query: EventsQuery,
 ) -> Result<EventsPage, CommandError> {
     list_events_impl(&state, &server_id, query).await
+}
+
+#[tauri::command]
+pub async fn event_store_status(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<EventStoreStatus, CommandError> {
+    event_store_status_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn install_event_store(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<EventStoreStatus, CommandError> {
+    install_event_store_impl(&state, &server_id).await
+}
+
+#[tauri::command]
+pub async fn remove_event_store(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    delete_events: bool,
+) -> Result<(), CommandError> {
+    remove_event_store_impl(&state, &server_id, delete_events).await
 }
 
 #[tauri::command]
@@ -1024,12 +1050,13 @@ async fn disk_usage_impl(state: &AppState, id: &ServerId) -> Result<DiskUsage, C
 async fn recent_events_impl(
     state: &AppState,
     id: &ServerId,
+    stored: bool,
 ) -> Result<Vec<DockerEvent>, CommandError> {
     state.profile(id)?;
     Ok(state
         .backend(id)
         .await?
-        .recent_events(RECENT_EVENTS)
+        .recent_events(RECENT_EVENTS, stored)
         .await?)
 }
 
@@ -1040,6 +1067,37 @@ async fn list_events_impl(
 ) -> Result<EventsPage, CommandError> {
     state.profile(id)?;
     Ok(state.backend(id).await?.list_events(&query).await?)
+}
+
+async fn event_store_status_impl(
+    state: &AppState,
+    id: &ServerId,
+) -> Result<EventStoreStatus, CommandError> {
+    state.profile(id)?;
+    Ok(state.backend(id).await?.event_store_status().await?)
+}
+
+async fn install_event_store_impl(
+    state: &AppState,
+    id: &ServerId,
+) -> Result<EventStoreStatus, CommandError> {
+    state.profile(id)?;
+    tracing::info!(server = %id, "install event store");
+    Ok(state.backend(id).await?.install_event_store().await?)
+}
+
+async fn remove_event_store_impl(
+    state: &AppState,
+    id: &ServerId,
+    delete_events: bool,
+) -> Result<(), CommandError> {
+    state.profile(id)?;
+    tracing::info!(server = %id, delete_events, "remove event store");
+    Ok(state
+        .backend(id)
+        .await?
+        .remove_event_store(delete_events)
+        .await?)
 }
 
 async fn container_action_impl(
@@ -1125,7 +1183,7 @@ mod tests {
         assert_eq!(images.iter().filter(|i| i.is_dangling()).count(), 5);
         let df = disk_usage_impl(&state, &id).await.unwrap();
         assert!(df.reclaimable() > 0 && df.reclaimable() < df.total());
-        let events = recent_events_impl(&state, &id).await.unwrap();
+        let events = recent_events_impl(&state, &id, false).await.unwrap();
         assert!(
             events.windows(2).all(|w| w[0].time >= w[1].time),
             "newest first"
@@ -1745,7 +1803,7 @@ mod tests {
         assert!(!images.is_empty());
         let df = disk_usage_impl(&state, &id).await.unwrap();
         assert!(df.images.size > 0);
-        recent_events_impl(&state, &id).await.unwrap();
+        recent_events_impl(&state, &id, false).await.unwrap();
         let first = host_stats_impl(&state, &id).await.unwrap();
         assert!(first.cpu_percent.is_some(), "two samples on the first call");
         assert!(first.mem_used.unwrap() < first.mem_total.unwrap());
@@ -1994,6 +2052,173 @@ mod tests {
             .unwrap();
         backend.remove_volume("nem-run-data").await.unwrap();
         backend.remove_network("nem-run-net").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn event_store_on_a_demo_server() {
+        use nem_core::EventStoreState::*;
+
+        let state = AppState::for_tests(Options {
+            demo: true,
+            dev_test_server: false,
+        });
+        let id = ServerId::new("prod-api-01");
+        state.connect(&id).await.unwrap();
+        let stored = || EventsQuery {
+            stored: true,
+            ..Default::default()
+        };
+
+        let status = event_store_status_impl(&state, &id).await.unwrap();
+        assert_eq!((status.state, status.has_volume), (Missing, false));
+        let err = list_events_impl(&state, &id, stored()).await.unwrap_err();
+        assert_eq!(err.code, "noEventStore");
+        assert!(
+            !recent_events_impl(&state, &id, true)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let status = install_event_store_impl(&state, &id).await.unwrap();
+        assert_eq!((status.state, status.has_volume), (Recording, true));
+        let page = list_events_impl(&state, &id, stored()).await.unwrap();
+        assert!(page.events.iter().any(|e| e.action == "die"));
+        assert!(!page.events.iter().any(|e| e.action.starts_with("exec_")));
+        let follow = EventsQuery {
+            after_nano: page.events[0].time_nano.clone(),
+            ..stored()
+        };
+        let page = list_events_impl(&state, &id, follow).await.unwrap();
+        assert!(page.events.is_empty());
+
+        remove_event_store_impl(&state, &id, false).await.unwrap();
+        let status = event_store_status_impl(&state, &id).await.unwrap();
+        assert_eq!((status.state, status.has_volume), (Missing, true));
+        remove_event_store_impl(&state, &id, true).await.unwrap();
+        let status = event_store_status_impl(&state, &id).await.unwrap();
+        assert!(!status.has_volume);
+    }
+
+    /// The event store on a real daemon: keeps what the daemon's memory
+    /// loses, resumes after a stop and drops what is over the limit.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh) and internet"]
+    async fn event_store_against_local_test_server() {
+        use nem_core::EventStoreState::*;
+        use nem_docker::{EVENT_STORE_NAME, MAX_STORED_EVENTS};
+
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+        let backend = state.backend(&id).await.unwrap();
+        let sh = async |cmd: &str| {
+            let crate::state::Backend::Remote(host) = &*backend else {
+                panic!("not a real server")
+            };
+            let out = host.session().exec(cmd).await.unwrap();
+            assert!(
+                out.success(),
+                "{cmd}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out.stdout_trimmed()
+        };
+        let list = async |stored: bool| -> Vec<DockerEvent> {
+            let query = EventsQuery {
+                window_secs: (!stored).then_some(3600),
+                stored,
+                ..Default::default()
+            };
+            list_events_impl(&state, &id, query).await.unwrap().events
+        };
+        let made = |events: &[DockerEvent], name: &str| {
+            let hit = |e: &&DockerEvent| e.name == name && e.action == "create";
+            events.iter().filter(hit).count()
+        };
+        // Left by a failed run; creating an existing volume is no event.
+        sh("docker volume rm -f nem-ev-a nem-ev-b").await;
+        remove_event_store_impl(&state, &id, true).await.unwrap();
+
+        // A socket nobody answers on: says so and leaves no container.
+        if let crate::state::Backend::Remote(host) = &*backend {
+            let err = host.docker().store_install("/etc/hostname").await;
+            let err = err.unwrap_err().to_string();
+            assert!(err.contains("curl"), "{err}");
+        }
+        let status = event_store_status_impl(&state, &id).await.unwrap();
+        assert_eq!(status.state, Missing);
+
+        let status = install_event_store_impl(&state, &id).await.unwrap();
+        assert_eq!((status.state, status.has_volume), (Recording, true));
+        // Installing again changes nothing.
+        let before = sh("docker inspect -f '{{.Id}}' nem-events").await;
+        install_event_store_impl(&state, &id).await.unwrap();
+        assert_eq!(sh("docker inspect -f '{{.Id}}' nem-events").await, before);
+
+        // Push an event out of the daemon's memory with health check noise.
+        sh("docker volume create nem-ev-a").await;
+        sh("for i in $(seq 200); do docker exec shop-api-cache-1 true; done").await;
+        assert_eq!(made(&list(false).await, "nem-ev-a"), 0, "still in RAM");
+        let events = list(true).await;
+        assert_eq!(made(&events, "nem-ev-a"), 1);
+        assert!(!events.iter().any(|e| e.action.starts_with("exec_")));
+
+        // Missed while stopped: taken from the daemon, once.
+        backend
+            .container_action(EVENT_STORE_NAME, ContainerAction::Stop)
+            .await
+            .unwrap();
+        let status = event_store_status_impl(&state, &id).await.unwrap();
+        assert_eq!(status.state, Stopped);
+        // The daemon is asked for whole seconds: let this one pass.
+        sh("docker volume create nem-ev-b && sleep 1.1").await;
+        assert_eq!(made(&list(true).await, "nem-ev-b"), 1);
+        install_event_store_impl(&state, &id).await.unwrap();
+        let events = list(true).await;
+        assert_eq!(made(&events, "nem-ev-a"), 1);
+        assert_eq!(made(&events, "nem-ev-b"), 1);
+
+        // Over the limit: the oldest go, in the file as well.
+        sh("img=$(docker inspect -f '{{.Image}}' shop-api-cache-1); \
+            for i in $(seq 600); do docker tag $img nem-ev:x && docker rmi nem-ev:x; done")
+        .await;
+        let events = list(true).await;
+        assert_eq!(events.len(), MAX_STORED_EVENTS);
+        assert_eq!(made(&events, "nem-ev-a"), 0);
+        assert!(events.windows(2).all(|w| w[0].time >= w[1].time));
+        let lines = sh("docker exec nem-events wc -l /data/events.jsonl").await;
+        let lines: usize = lines.split(' ').next().unwrap().parse().unwrap();
+        assert!((1000..1100).contains(&lines), "{lines}");
+
+        // The events survive the container.
+        remove_event_store_impl(&state, &id, false).await.unwrap();
+        let err = list_events_impl(
+            &state,
+            &id,
+            EventsQuery {
+                stored: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "noEventStore");
+        install_event_store_impl(&state, &id).await.unwrap();
+        assert_eq!(list(true).await.len(), MAX_STORED_EVENTS);
+
+        remove_event_store_impl(&state, &id, true).await.unwrap();
+        let status = event_store_status_impl(&state, &id).await.unwrap();
+        assert_eq!((status.state, status.has_volume), (Missing, false));
+
+        // Something else with that name is left alone.
+        sh("docker volume create nem-events").await;
+        let err = install_event_store_impl(&state, &id).await.unwrap_err();
+        assert_eq!(err.code, "dockerConflict", "{}", err.message);
+        sh("docker volume rm nem-events nem-ev-a nem-ev-b").await;
     }
 
     /// Image calls over HTTP-over-SSH against the test host: inspect,

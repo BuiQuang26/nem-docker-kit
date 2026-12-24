@@ -22,6 +22,7 @@ import type {
   ContainerSummary,
   DiskUsage,
   DockerEvent,
+  EventStoreStatus,
   EventsPage,
   EventsQuery,
   HostStats,
@@ -448,12 +449,37 @@ function isNoisyEvent(action: string): boolean {
     action === "detach" ||
     action === "resize" ||
     action === "top" ||
-    action === "copy"
+    action === "copy" ||
+    action === "archive-path" ||
+    action === "extract-to-dir"
   );
 }
 
+/** Servers with the recorder (`true`), or only its volume (`false`). */
+const recorders: Record<string, boolean> = {};
+
+const recorderStatus = (serverId: string): EventStoreStatus => ({
+  state: recorders[serverId] ? "recording" : "missing",
+  hasVolume: serverId in recorders,
+  error: null,
+});
+
+const UNSTORED = new Set(["kill", "mount", "unmount", "connect", "disconnect"]);
+
 function listMockEvents(serverId: string, query: EventsQuery = {}): EventsPage {
   const current = now();
+  if (query.stored) {
+    if (!recorders[serverId]) throw fail("noEventStore", "the event store is not installed on this server");
+    const since = query.since ?? (query.windowSecs != null ? current - query.windowSecs : 0);
+    const events = eventsOf(serverId).filter(
+      (e) =>
+        e.time >= since &&
+        !isNoisyEvent(e.action) &&
+        !UNSTORED.has(e.action) &&
+        (query.afterNano == null || e.timeNano == null || BigInt(e.timeNano) > BigInt(query.afterNano)),
+    );
+    return { events: events.slice(0, 1000), serverTime: current, truncated: false, hiddenNoisy: 0 };
+  }
   const maxWin = 7 * DAY;
   const since =
     query.since != null
@@ -1531,6 +1557,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "disk_usage":
     case "recent_events":
     case "list_events":
+    case "event_store_status":
+    case "install_event_store":
+    case "remove_event_store":
     case "host_stats": {
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (!hosts[p.id] || connections[p.id]?.state !== "connected")
@@ -1551,6 +1580,17 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       }
       if (cmd === "list_events") {
         return listMockEvents(p.id, (args?.query as EventsQuery | undefined) ?? {}) as T;
+      }
+      if (cmd === "event_store_status") return recorderStatus(p.id) as T;
+      if (cmd === "install_event_store") {
+        await new Promise((r) => setTimeout(r, 1200)); // pulls an image
+        recorders[p.id] = true;
+        return recorderStatus(p.id) as T;
+      }
+      if (cmd === "remove_event_store") {
+        if (args!.deleteEvents) delete recorders[p.id];
+        else if (p.id in recorders) recorders[p.id] = false;
+        return undefined as T;
       }
       return hostStats(p.id) as T;
     }

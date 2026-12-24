@@ -9,6 +9,7 @@
 //! transport shares the same parsing.
 
 pub mod container;
+mod event_store;
 pub mod exec;
 pub mod files;
 pub mod http;
@@ -21,6 +22,7 @@ pub mod run;
 mod tar;
 pub mod volume;
 
+pub use event_store::{DEFAULT_SOCKET, EVENT_STORE_NAME};
 pub use exec::{ExecHandle, ExecStream};
 pub use files::Upload;
 pub use http::{Connector, HttpDocker};
@@ -32,10 +34,10 @@ use tokio::io::AsyncWrite;
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
     ComposeSaved, ContainerAction, ContainerDetail, ContainerRun, ContainerStats, ContainerSummary,
-    DirListing, DiskUsage, DockerEvent, EventsPage, EventsQuery, FileContent, ImageDetail,
-    ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
-    NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail,
-    VolumeSummary, VolumeUsage, VolumesRemoved,
+    DirListing, DiskUsage, DockerEvent, EventStoreStatus, EventsPage, EventsQuery, FileContent,
+    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerInfo,
+    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +54,9 @@ pub enum DockerError {
     /// Uploaded, but the running container does not see it.
     #[error("{0} was sent but the container does not see it (is it on a tmpfs mount?)")]
     NotVisible(String),
+    /// The server has no container that saves events.
+    #[error("the event store is not installed on this server")]
+    NoEventStore,
     /// Reading or writing the file on this computer failed.
     #[error("{0}")]
     Local(String),
@@ -139,10 +144,12 @@ pub trait DockerApi: Send + Sync {
     /// them to measure their size.
     fn disk_usage(&self) -> impl Future<Output = Result<DiskUsage, DockerError>> + Send;
 
-    /// The latest `limit` container and image events, newest first.
+    /// The latest `limit` container and image events, newest first. With
+    /// `stored` from the event store, if the server has one.
     fn recent_events(
         &self,
         limit: usize,
+        stored: bool,
     ) -> impl Future<Output = Result<Vec<DockerEvent>, DockerError>> + Send;
 
     /// `GET /events` over a bounded window or incremental cursor, newest first.
@@ -150,6 +157,24 @@ pub trait DockerApi: Send + Sync {
         &self,
         query: &EventsQuery,
     ) -> impl Future<Output = Result<EventsPage, DockerError>> + Send;
+
+    /// Whether the server saves important events.
+    fn event_store_status(
+        &self,
+    ) -> impl Future<Output = Result<EventStoreStatus, DockerError>> + Send;
+
+    /// Makes the server save important events: pulls a small image, makes a
+    /// volume and a container with access to the Docker socket. Starts the
+    /// container when it is there but stopped.
+    fn install_event_store(
+        &self,
+    ) -> impl Future<Output = Result<EventStoreStatus, DockerError>> + Send;
+
+    /// Removes that container, and with `delete_events` the volume too.
+    fn remove_event_store(
+        &self,
+        delete_events: bool,
+    ) -> impl Future<Output = Result<(), DockerError>> + Send;
 
     /// `POST /containers/{id}/<action>`. Starting a running container (or
     /// stopping a stopped one) is not an error.
@@ -428,7 +453,77 @@ pub const ALLOWED_EVENT_KINDS: &[&str] = &[
 
 /// High-frequency plumbing actions omitted unless `include_noisy` is set.
 pub fn is_noisy_event(action: &str) -> bool {
-    action.starts_with("exec_") || matches!(action, "attach" | "detach" | "resize" | "top" | "copy")
+    action.starts_with("exec_")
+        || matches!(
+            action,
+            "attach" | "detach" | "resize" | "top" | "copy" | "archive-path" | "extract-to-dir"
+        )
+}
+
+/// How many events the event store keeps; older ones are deleted.
+pub const MAX_STORED_EVENTS: usize = 1000;
+
+/// Event actions the event store keeps. `kill`, `mount`, `connect` and their
+/// opposites are left out: every start or stop of a container repeats them.
+pub const IMPORTANT_EVENTS: &[&str] = &[
+    "create",
+    "start",
+    "restart",
+    "stop",
+    "die",
+    "oom",
+    "pause",
+    "unpause",
+    "destroy",
+    "rename",
+    "update",
+    "health_status",
+    "pull",
+    "push",
+    "load",
+    "import",
+    "tag",
+    "untag",
+    "delete",
+    "remove",
+    "prune",
+    "reload",
+];
+
+/// Whether the Overview lists this event.
+pub(crate) fn is_overview_event(e: &DockerEvent) -> bool {
+    matches!(e.kind.as_str(), "container" | "image")
+        && (LISTED_EVENTS.contains(&e.action.as_str()) || e.action.starts_with("health_status"))
+}
+
+/// `query` applied to all stored events (newest first).
+pub(crate) fn stored_page(
+    mut events: Vec<DockerEvent>,
+    now: i64,
+    query: &EventsQuery,
+) -> EventsPage {
+    let since = query
+        .since
+        .or(query.window_secs.map(|w| now.saturating_sub(w)));
+    let nano = |s: &str| s.parse::<i64>().ok();
+    let after = query.after_nano.as_deref().and_then(nano);
+    events.retain(|e| {
+        since.is_none_or(|s| e.time >= s)
+            && (query.kinds.is_empty() || query.kinds.contains(&e.kind))
+            && after.is_none_or(|a| e.time_nano.as_deref().and_then(nano).is_none_or(|n| n > a))
+    });
+    let limit = query
+        .limit
+        .unwrap_or(MAX_STORED_EVENTS)
+        .clamp(1, MAX_STORED_EVENTS);
+    let truncated = events.len() > limit;
+    events.truncate(limit);
+    EventsPage {
+        events,
+        server_time: now,
+        truncated,
+        hidden_noisy: 0,
+    }
 }
 
 /// Event actions worth listing on the Overview screen. `kill`, `stop`,

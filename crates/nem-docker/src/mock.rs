@@ -9,22 +9,22 @@ use nem_core::{
     BACKUP_DIR, ComposeAction, ComposeCheck, ComposeFile, ComposeFileKind, ComposeProject,
     ComposeRef, ComposeRun, ComposeSave, ComposeSaved, ContainerAction, ContainerDetail,
     ContainerNetwork, ContainerRun, ContainerState, ContainerStats, ContainerSummary, DirListing,
-    DiskPart, DiskUsage, DockerEvent, EventsPage, EventsQuery, FileContent, FsUsage, HostStats,
-    ImageDetail, ImageLayer, ImageSummary, ImagesRemoved, IpamPool, LogLine, LogStream, LogsQuery,
-    NetworkAttachment, NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint,
-    NetworkFields, NetworkSummary, NetworksRemoved, PortMapping, PullResult, RunMountKind,
-    RunResult, ServerInfo, StatsSnapshot, VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary,
-    VolumeUsage, VolumesRemoved,
+    DiskPart, DiskUsage, DockerEvent, EventStoreState, EventStoreStatus, EventsPage, EventsQuery,
+    FileContent, FsUsage, HostStats, ImageDetail, ImageLayer, ImageSummary, ImagesRemoved,
+    IpamPool, LogLine, LogStream, LogsQuery, NetworkAttachment, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkEndpoint, NetworkFields, NetworkSummary, NetworksRemoved, PortMapping,
+    PullResult, RunMountKind, RunResult, ServerInfo, StatsSnapshot, VolumeCreate, VolumeDetail,
+    VolumeMount, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
 use tokio::io::AsyncWrite;
 
 use crate::mock_files::MockFiles;
 use crate::{
-    ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, LISTED_EVENTS,
+    ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, IMPORTANT_EVENTS,
     MAX_EVENT_WINDOW_SECS, MAX_EVENTS, MAX_LOG_LINES, Upload, check_compose_target,
     check_container_ref, check_image_ref, check_network_ref, check_run_spec, check_volume_name,
-    is_noisy_event,
+    is_noisy_event, is_overview_event, stored_page,
 };
 
 const MB: u64 = 1024 * 1024;
@@ -46,6 +46,8 @@ pub struct MockDocker {
     files: MockFiles,
     disk: DiskUsage,
     events: Arc<Mutex<Vec<DockerEvent>>>,
+    /// Installed or not; `None` when even the volume is not there.
+    event_store: Arc<Mutex<Option<bool>>>,
     host: HostStats,
 }
 
@@ -75,6 +77,7 @@ impl MockDocker {
             files: MockFiles::default(),
             disk: DiskUsage::default(),
             events: Arc::new(Mutex::new(Vec::new())),
+            event_store: Arc::default(),
         }
     }
 
@@ -1027,15 +1030,15 @@ impl DockerApi for MockDocker {
         Ok(disk)
     }
 
-    async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
+    async fn recent_events(
+        &self,
+        limit: usize,
+        _stored: bool,
+    ) -> Result<Vec<DockerEvent>, DockerError> {
         let events = self.events.lock().unwrap();
         Ok(events
             .iter()
-            .filter(|e| {
-                (e.kind == "container" || e.kind == "image")
-                    && (LISTED_EVENTS.contains(&e.action.as_str())
-                        || e.action.starts_with("health_status"))
-            })
+            .filter(|e| is_overview_event(e))
             .take(limit)
             .cloned()
             .collect())
@@ -1043,6 +1046,18 @@ impl DockerApi for MockDocker {
 
     async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
         let now = now();
+        if query.stored {
+            if *self.event_store.lock().unwrap() != Some(true) {
+                return Err(DockerError::NoEventStore);
+            }
+            let events = self.events.lock().unwrap();
+            let kept = events
+                .iter()
+                .filter(|e| IMPORTANT_EVENTS.iter().any(|a| e.action.starts_with(a)))
+                .cloned()
+                .collect();
+            return Ok(stored_page(kept, now, query));
+        }
         let since = match query.since {
             Some(s) => s.clamp(now.saturating_sub(MAX_EVENT_WINDOW_SECS), now),
             None => {
@@ -1093,6 +1108,29 @@ impl DockerApi for MockDocker {
             truncated,
             hidden_noisy,
         })
+    }
+
+    async fn event_store_status(&self) -> Result<EventStoreStatus, DockerError> {
+        let store = *self.event_store.lock().unwrap();
+        Ok(EventStoreStatus {
+            state: match store {
+                Some(true) => EventStoreState::Recording,
+                _ => EventStoreState::Missing,
+            },
+            has_volume: store.is_some(),
+            error: None,
+        })
+    }
+
+    async fn install_event_store(&self) -> Result<EventStoreStatus, DockerError> {
+        *self.event_store.lock().unwrap() = Some(true);
+        self.event_store_status().await
+    }
+
+    async fn remove_event_store(&self, delete_events: bool) -> Result<(), DockerError> {
+        let mut store = self.event_store.lock().unwrap();
+        *store = store.filter(|_| !delete_events).map(|_| false);
+        Ok(())
     }
 
     async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {

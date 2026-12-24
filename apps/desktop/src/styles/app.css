@@ -3593,3 +3593,10 @@ fieldset.ipam legend {
 .transfer-failed .transfer-status {
   color: var(--danger-text);
 }
+
+.event-source-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}

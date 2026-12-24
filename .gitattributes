@@ -1,0 +1,2 @@
+# Embedded in the app and run on Linux: CRLF would break it.
+crates/nem-docker/src/event_store.sh text eol=lf
