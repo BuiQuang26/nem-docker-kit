@@ -13,11 +13,15 @@ import type {
   ContainerAction,
   ContainerDetail,
   ContainerGroup,
+  ContainerRun,
   ContainerStats,
+  DirListing,
   DiskUsage,
   DockerEvent,
+  EventStoreStatus,
   EventsPage,
   EventsQuery,
+  FileContent,
   HostStats,
   ImageDetail,
   ImageSummary,
@@ -31,6 +35,7 @@ import type {
   NetworksRemoved,
   ProbeReport,
   PullResult,
+  RunResult,
   SecretStatus,
   ServerId,
   ServerInput,
@@ -60,20 +65,33 @@ export const api = {
     call<ContainerGroup[]>("list_container_groups", { serverId }),
   listImages: (serverId: ServerId) => call<ImageSummary[]>("list_images", { serverId }),
   diskUsage: (serverId: ServerId) => call<DiskUsage>("disk_usage", { serverId }),
-  recentEvents: (serverId: ServerId) => call<DockerEvent[]>("recent_events", { serverId }),
+  recentEvents: (serverId: ServerId, stored: boolean) =>
+    call<DockerEvent[]>("recent_events", { serverId, stored }),
   listEvents: (serverId: ServerId, query: EventsQuery) =>
     call<EventsPage>("list_events", { serverId, query }),
+  eventStoreStatus: (serverId: ServerId) =>
+    call<EventStoreStatus>("event_store_status", { serverId }),
+  installEventStore: (serverId: ServerId) =>
+    call<EventStoreStatus>("install_event_store", { serverId }),
+  removeEventStore: (serverId: ServerId, deleteEvents: boolean) =>
+    call<void>("remove_event_store", { serverId, deleteEvents }),
   hostStats: (serverId: ServerId) => call<HostStats>("host_stats", { serverId }),
   containerAction: (serverId: ServerId, containerId: string, action: ContainerAction) =>
     call<void>("container_action", { serverId, containerId, action }),
   removeContainer: (serverId: ServerId, containerId: string, force: boolean, volumes: boolean) =>
     call<void>("remove_container", { serverId, containerId, force, volumes }),
+  runContainer: (serverId: ServerId, spec: ContainerRun) =>
+    call<RunResult>("run_container", { serverId, spec }),
   inspectContainer: (serverId: ServerId, containerId: string) =>
     call<ContainerDetail>("inspect_container", { serverId, containerId }),
   containerLogs: (serverId: ServerId, containerId: string, query: LogsQuery) =>
     call<LogLine[]>("container_logs", { serverId, containerId, query }),
   containerStats: (serverId: ServerId, containerId: string) =>
     call<ContainerStats>("container_stats", { serverId, containerId }),
+  listContainerFiles: (serverId: ServerId, containerId: string, path: string) =>
+    call<DirListing>("list_container_files", { serverId, containerId, path }),
+  readContainerFile: (serverId: ServerId, containerId: string, path: string) =>
+    call<FileContent>("read_container_file", { serverId, containerId, path }),
   inspectImage: (serverId: ServerId, image: string) =>
     call<ImageDetail>("inspect_image", { serverId, image }),
   pullImage: (serverId: ServerId, reference: string) =>

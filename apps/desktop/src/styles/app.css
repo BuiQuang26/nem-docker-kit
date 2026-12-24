@@ -731,9 +731,6 @@ select {
 .t .num {
   font-variant-numeric: tabular-nums;
 }
-.t .hot {
-  color: var(--warn-text);
-}
 
 /* ---------- empty / placeholder states ---------- */
 
@@ -2199,6 +2196,46 @@ select {
   border-color: var(--danger);
 }
 
+/* ----- run container ----- */
+fieldset.run-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.run-form .ipam p {
+  margin: 0;
+}
+.run-row {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+}
+.run-port {
+  grid-template-columns: minmax(0, 1.4fr) auto minmax(0, 1fr) 92px 32px;
+}
+.run-mount {
+  grid-template-columns: 122px minmax(0, 1fr) auto minmax(0, 1fr) auto 32px;
+}
+.run-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dialog-body .form-error {
+  scroll-margin-bottom: 20px;
+}
+.run-banners {
+  margin-top: 12px;
+}
+.run-banners .run-dismiss {
+  margin-left: 0;
+}
+
 /* ----- networks ----- */
 fieldset.ipam {
   display: flex;
@@ -3455,4 +3492,111 @@ fieldset.ipam legend {
 .popover button:disabled {
   opacity: 0.48;
   cursor: not-allowed;
+}
+
+/* ---------- Container files ---------- */
+
+.files-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.files .banner {
+  margin: 0 0 12px;
+}
+.search.files-path {
+  flex: 3 1 260px;
+  max-width: none;
+}
+.search.files-filter {
+  flex: 1 1 150px;
+  max-width: 220px;
+}
+.files-title {
+  flex: 1 1 240px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.files-table {
+  min-width: 760px;
+}
+.files-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.files-name > svg {
+  flex: none;
+  color: var(--text-muted);
+}
+.files-name > :not(svg) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.files-name > .files-link {
+  flex-shrink: 4;
+}
+.files-text {
+  margin: 0;
+  padding: 14px;
+  overflow-x: auto;
+  background: var(--code-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.transfers {
+  flex: none;
+  max-height: 168px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.transfer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 7px 28px;
+  font-size: 12.5px;
+}
+.transfer > svg {
+  flex: none;
+  color: var(--text-muted);
+}
+.transfer-name {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.transfer .meter {
+  flex: 0 1 160px;
+  margin: 0;
+}
+.transfer-status {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.transfer-done .transfer-status {
+  color: var(--ok-text);
+}
+.transfer-failed .transfer-status {
+  color: var(--danger-text);
+}
+
+.event-source-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
 }

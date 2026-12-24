@@ -14,6 +14,8 @@ interface Props {
   /** Number of open SSH terminal tabs for this server. */
   terminalCount: number;
   onToggleTerminal: () => void;
+  /** Opens the Run container form. */
+  onRun: () => void;
 }
 
 const TERM_SHORTCUT = "Ctrl+`";
@@ -26,6 +28,7 @@ export function ServerHeader({
   terminalShown,
   terminalCount,
   onToggleTerminal,
+  onRun,
 }: Props) {
   const { t } = useTranslation();
   const { profile, connection, info } = overview;
@@ -67,15 +70,9 @@ export function ServerHeader({
               pressed={terminalShown}
               indicator={terminalCount > 0 && !terminalShown}
             />
-            <button
-              className="btn btn-sm"
-              type="button"
-              disabled
-              title={t("comingSoon.short")}
-            >
+            <button className="btn btn-sm" type="button" onClick={onRun}>
               <Icon name="play" size={12} />
               {t("server.run")}
-              <span className="soon">{t("comingSoon.badge")}</span>
             </button>
           </>
         )}

@@ -8,18 +8,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use nem_core::{
     BACKUP_DIR, ComposeAction, ComposeCheck, ComposeFile, ComposeFileKind, ComposeProject,
     ComposeRef, ComposeRun, ComposeSave, ComposeSaved, ContainerAction, ContainerDetail,
-    ContainerNetwork, ContainerState, ContainerStats, ContainerSummary, DiskPart, DiskUsage,
-    DockerEvent, EventsPage, EventsQuery, FsUsage, HostStats, ImageDetail, ImageLayer,
-    ImageSummary, ImagesRemoved, IpamPool, LogLine, LogStream, LogsQuery, NetworkAttachment,
-    NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint, NetworkFields, NetworkSummary,
-    NetworksRemoved, PortMapping, PullResult, ServerInfo, StatsSnapshot, VolumeCreate,
-    VolumeDetail, VolumeMount, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ContainerNetwork, ContainerRun, ContainerState, ContainerStats, ContainerSummary, DirListing,
+    DiskPart, DiskUsage, DockerEvent, EventStoreState, EventStoreStatus, EventsPage, EventsQuery,
+    FileContent, FsUsage, HostStats, ImageDetail, ImageLayer, ImageSummary, ImagesRemoved,
+    IpamPool, LogLine, LogStream, LogsQuery, NetworkAttachment, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkEndpoint, NetworkFields, NetworkSummary, NetworksRemoved, PortMapping,
+    PullResult, RunMountKind, RunResult, ServerInfo, StatsSnapshot, VolumeCreate, VolumeDetail,
+    VolumeMount, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
+use tokio::io::AsyncWrite;
+
+use crate::mock_files::MockFiles;
 use crate::{
-    ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, LISTED_EVENTS,
-    MAX_EVENT_WINDOW_SECS, MAX_EVENTS, MAX_LOG_LINES, check_compose_target, check_container_ref,
-    check_image_ref, check_network_ref, check_volume_name, is_noisy_event,
+    ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, IMPORTANT_EVENTS,
+    MAX_EVENT_WINDOW_SECS, MAX_EVENTS, MAX_LOG_LINES, Upload, check_compose_target,
+    check_container_ref, check_image_ref, check_network_ref, check_run_spec, check_volume_name,
+    is_noisy_event, is_overview_event, stored_page,
 };
 
 const MB: u64 = 1024 * 1024;
@@ -36,8 +41,13 @@ pub struct MockDocker {
     volumes: Arc<Mutex<Vec<MockVolume>>>,
     networks: Arc<Mutex<Vec<MockNetwork>>>,
     compose: Arc<Mutex<MockCompose>>,
+    /// How the containers `run_container` made were asked for, by id.
+    runs: Arc<Mutex<BTreeMap<String, ContainerRun>>>,
+    files: MockFiles,
     disk: DiskUsage,
     events: Arc<Mutex<Vec<DockerEvent>>>,
+    /// Installed or not; `None` when even the volume is not there.
+    event_store: Arc<Mutex<Option<bool>>>,
     host: HostStats,
 }
 
@@ -63,8 +73,11 @@ impl MockDocker {
             volumes: Arc::new(Mutex::new(Vec::new())),
             networks: Arc::new(Mutex::new(MockNetwork::predefined())),
             compose: Arc::new(Mutex::new(MockCompose::default())),
+            runs: Arc::new(Mutex::new(BTreeMap::new())),
+            files: MockFiles::default(),
             disk: DiskUsage::default(),
             events: Arc::new(Mutex::new(Vec::new())),
+            event_store: Arc::default(),
         }
     }
 
@@ -1017,15 +1030,15 @@ impl DockerApi for MockDocker {
         Ok(disk)
     }
 
-    async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
+    async fn recent_events(
+        &self,
+        limit: usize,
+        _stored: bool,
+    ) -> Result<Vec<DockerEvent>, DockerError> {
         let events = self.events.lock().unwrap();
         Ok(events
             .iter()
-            .filter(|e| {
-                (e.kind == "container" || e.kind == "image")
-                    && (LISTED_EVENTS.contains(&e.action.as_str())
-                        || e.action.starts_with("health_status"))
-            })
+            .filter(|e| is_overview_event(e))
             .take(limit)
             .cloned()
             .collect())
@@ -1033,6 +1046,18 @@ impl DockerApi for MockDocker {
 
     async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
         let now = now();
+        if query.stored {
+            if *self.event_store.lock().unwrap() != Some(true) {
+                return Err(DockerError::NoEventStore);
+            }
+            let events = self.events.lock().unwrap();
+            let kept = events
+                .iter()
+                .filter(|e| IMPORTANT_EVENTS.iter().any(|a| e.action.starts_with(a)))
+                .cloned()
+                .collect();
+            return Ok(stored_page(kept, now, query));
+        }
         let since = match query.since {
             Some(s) => s.clamp(now.saturating_sub(MAX_EVENT_WINDOW_SECS), now),
             None => {
@@ -1083,6 +1108,29 @@ impl DockerApi for MockDocker {
             truncated,
             hidden_noisy,
         })
+    }
+
+    async fn event_store_status(&self) -> Result<EventStoreStatus, DockerError> {
+        let store = *self.event_store.lock().unwrap();
+        Ok(EventStoreStatus {
+            state: match store {
+                Some(true) => EventStoreState::Recording,
+                _ => EventStoreState::Missing,
+            },
+            has_volume: store.is_some(),
+            error: None,
+        })
+    }
+
+    async fn install_event_store(&self) -> Result<EventStoreStatus, DockerError> {
+        *self.event_store.lock().unwrap() = Some(true);
+        self.event_store_status().await
+    }
+
+    async fn remove_event_store(&self, delete_events: bool) -> Result<(), DockerError> {
+        let mut store = self.event_store.lock().unwrap();
+        *store = store.filter(|_| !delete_events).map(|_| false);
+        Ok(())
     }
 
     async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {
@@ -1191,6 +1239,115 @@ impl DockerApi for MockDocker {
         Ok(())
     }
 
+    async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+        check_run_spec(spec)?;
+        let refused = |status, message: String| DockerError::Api { status, message };
+        if !spec.image_is_id() && (spec.pull || self.find_image(&spec.image).is_err()) {
+            self.pull_image(&spec.image).await?;
+        }
+        let image = self.find_image(&spec.image)?;
+        let id = fake_id(&format!("run-{}-{}", now(), self.list().len()));
+        let name = spec
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("sample_{}", &id[..6]));
+        if let Some(other) = self.list().iter().find(|c| c.name == name) {
+            return Err(refused(
+                409,
+                format!(
+                    "Conflict. The container name \"/{name}\" is already in use by container \"{}\". You have to remove (or rename) that container to be able to reuse that name.",
+                    other.id
+                ),
+            ));
+        }
+        let network = self.find_network(spec.network.as_deref().unwrap_or("bridge"))?;
+        let on_host = network.network.driver == "host";
+
+        let mut ports = Vec::new();
+        for (i, p) in spec.ports.iter().filter(|_| !on_host).enumerate() {
+            let public = p.host_port.unwrap_or(32768 + i as u16);
+            let taken = self.list().iter().filter(|c| is_active(c.state)).any(|c| {
+                c.ports
+                    .iter()
+                    .any(|o| o.public_port == Some(public) && o.protocol == p.protocol)
+            });
+            let ip = p.host_ip.clone().unwrap_or_else(|| "0.0.0.0".into());
+            if taken {
+                return Err(refused(
+                    500,
+                    format!(
+                        "driver failed programming external connectivity on endpoint {name}: Bind for {ip}:{public} failed: port is already allocated"
+                    ),
+                ));
+            }
+            ports.push(PortMapping {
+                ip: Some(ip),
+                private_port: p.container_port,
+                public_port: Some(public),
+                protocol: p.protocol.clone(),
+            });
+        }
+        let mut volumes = Vec::new();
+        for m in spec
+            .mounts
+            .iter()
+            .filter(|m| m.kind == RunMountKind::Volume)
+        {
+            self.create_volume(&VolumeCreate {
+                name: Some(m.source.clone()),
+                ..Default::default()
+            })
+            .await?;
+            volumes.push(VolumeMount {
+                name: m.source.clone(),
+                destination: m.target.clone(),
+                read_only: m.read_only,
+            });
+        }
+
+        let mut c = ContainerSummary {
+            id: id.clone(),
+            name: name.clone(),
+            image: spec.image.clone(),
+            image_id: image.id,
+            state: ContainerState::Running,
+            status: "Up 1 second".into(),
+            exit_code: None,
+            created: now(),
+            ports,
+            compose: ComposeRef::from_labels(&spec.labels),
+            stats: Some(StatsSnapshot {
+                cpu_percent: 0.5,
+                mem_used_bytes: 32 * MB,
+                mem_limit_bytes: spec.memory.unwrap_or(self.info.mem_total),
+            }),
+            volumes,
+            networks: Vec::new(),
+        };
+        let taken: Vec<String> = self
+            .network_users(&network.network.id)
+            .iter()
+            .flat_map(|c| c.networks.iter())
+            .filter(|l| l.network_id == network.network.id)
+            .filter_map(|l| l.ip.clone())
+            .collect();
+        attach_to(&mut c, &network, &taken);
+        self.list().push(c);
+        self.runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), spec.clone());
+        let attrs = BTreeMap::from([("image".to_owned(), spec.image.clone())]);
+        for action in ["create", "start"] {
+            self.record_event("container", action, &id, &name, None, attrs.clone());
+        }
+        Ok(RunResult {
+            id,
+            name,
+            warnings: Vec::new(),
+        })
+    }
+
     async fn inspect_container(&self, id: &str) -> Result<ContainerDetail, DockerError> {
         let c = self.find(id)?;
         let running = c.state.is_running();
@@ -1209,13 +1366,13 @@ impl DockerApi for MockDocker {
             "{{\n  \"Id\": \"{}\",\n  \"Name\": \"/{}\",\n  \"Config\": {{ \"Image\": \"{}\" }},\n  \"State\": {{ \"Status\": \"{}\" }},\n  \"Note\": \"sample data\"\n}}",
             c.id, c.name, c.image, c.status
         );
-        Ok(ContainerDetail {
+        let mut detail = ContainerDetail {
             id: c.id.clone(),
             name: c.name.clone(),
             image: c.image.clone(),
             image_id: format!("sha256:{}", fake_id(&c.image)),
             state: c.state,
-            started_at: Some(c.created + 5),
+            started_at: Some((c.created + 5).min(now())),
             finished_at: (!running).then(|| now() - HOUR),
             exit_code: c.exit_code,
             oom_killed: false,
@@ -1271,7 +1428,32 @@ impl DockerApi for MockDocker {
             memory_limit: c.stats.map(|s| s.mem_limit_bytes),
             cpu_limit: Some(2.0),
             raw,
-        })
+        };
+        let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(spec) = runs.get(&c.id) {
+            detail.health = None;
+            detail.restart_policy = spec.restart.api_name().into();
+            detail.command = [spec.entrypoint.clone(), spec.command.clone()]
+                .concat()
+                .join(" ");
+            detail.working_dir = spec.working_dir.clone();
+            detail.user = spec.user.clone();
+            detail.tty = spec.interactive;
+            detail.env = spec.env.clone();
+            detail.labels = spec.labels.clone();
+            detail.memory_limit = spec.memory;
+            detail.cpu_limit = spec.cpus;
+            for m in spec.mounts.iter().filter(|m| m.kind == RunMountKind::Bind) {
+                detail.mounts.push(nem_core::MountInfo {
+                    kind: "bind".into(),
+                    name: None,
+                    source: m.source.clone(),
+                    destination: m.target.clone(),
+                    read_only: m.read_only,
+                });
+            }
+        }
+        Ok(detail)
     }
 
     async fn container_logs(
@@ -1333,6 +1515,30 @@ impl DockerApi for MockDocker {
             blk_write: ms * 12,
             pids: Some(12),
         })
+    }
+
+    async fn list_files(&self, id: &str, path: &str) -> Result<DirListing, DockerError> {
+        let c = self.find(id)?;
+        self.files.list(&c.id, path, !c.state.is_running())
+    }
+
+    async fn read_file(&self, id: &str, path: &str) -> Result<FileContent, DockerError> {
+        self.files.read(&self.find(id)?.id, path)
+    }
+
+    async fn download_file(
+        &self,
+        id: &str,
+        path: &str,
+        directory: bool,
+        out: &mut (dyn AsyncWrite + Unpin + Send),
+    ) -> Result<(), DockerError> {
+        let id = self.find(id)?.id;
+        self.files.download(&id, path, directory, out).await
+    }
+
+    async fn upload_file(&self, id: &str, dir: &str, file: Upload<'_>) -> Result<(), DockerError> {
+        self.files.upload(&self.find(id)?.id, dir, file).await
     }
 
     async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {
@@ -2384,6 +2590,48 @@ mod tests {
         );
         d.remove_container("t-app-1", false, false).await.unwrap();
         assert_eq!(d.container_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn run_makes_a_container() {
+        use nem_core::{PortPublish, RunMount};
+        let d = MockDocker::sample_api_host();
+        let mut spec = ContainerRun {
+            image: "nginx:1.27".into(),
+            name: Some("web".into()),
+            env: vec!["A=1".into()],
+            ports: vec![PortPublish {
+                host_ip: None,
+                host_port: Some(8088),
+                container_port: 80,
+                protocol: "tcp".into(),
+            }],
+            mounts: vec![RunMount {
+                kind: RunMountKind::Volume,
+                source: "web-data".into(),
+                target: "/data".into(),
+                read_only: false,
+            }],
+            network: Some("proxy".into()),
+            ..Default::default()
+        };
+        let made = d.run_container(&spec).await.unwrap();
+        assert_eq!(made.name, "web");
+        let c = d.inspect_container(&made.id).await.unwrap();
+        assert_eq!(c.env, ["A=1"]);
+        assert_eq!(c.networks[0].name, "proxy");
+        assert_eq!(c.ports[0].public_port, Some(8088));
+        assert!(d.inspect_volume("web-data").await.is_ok());
+
+        let status = |e| match e {
+            DockerError::Api { status, .. } => status,
+            other => panic!("{other}"),
+        };
+        assert_eq!(status(d.run_container(&spec).await.unwrap_err()), 409);
+        spec.name = Some("web-2".into());
+        let before = d.container_count();
+        assert_eq!(status(d.run_container(&spec).await.unwrap_err()), 500);
+        assert_eq!(d.container_count(), before, "a taken port leaves nothing");
     }
 
     #[tokio::test]

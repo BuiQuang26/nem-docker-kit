@@ -241,6 +241,8 @@ export interface EventsQuery {
   afterNano?: string | null;
   kinds?: string[];
   includeNoisy?: boolean;
+  /** Read what the recorder saved instead of the daemon's memory. */
+  stored?: boolean;
   limit?: number | null;
 }
 
@@ -249,6 +251,15 @@ export interface EventsPage {
   serverTime: number;
   truncated: boolean;
   hiddenNoisy: number;
+}
+
+export type EventStoreState = "missing" | "recording" | "stopped" | "failing";
+
+/** The container that saves important events on the server. */
+export interface EventStoreStatus {
+  state: EventStoreState;
+  hasVolume: boolean;
+  error: string | null;
 }
 
 export interface FsUsage {
@@ -508,6 +519,57 @@ export interface NetworksRemoved {
   deleted: string[];
 }
 
+export type RestartPolicy = "no" | "always" | "unless-stopped" | "on-failure";
+
+export interface PortPublish {
+  /** null: every address of the host. */
+  hostIp: string | null;
+  /** null: the daemon picks a free port. */
+  hostPort: number | null;
+  containerPort: number;
+  protocol: "tcp" | "udp" | "sctp";
+}
+
+export interface RunMount {
+  kind: "volume" | "bind";
+  /** Volume name or host path. */
+  source: string;
+  target: string;
+  readOnly: boolean;
+}
+
+/** `docker run` settings. */
+export interface ContainerRun {
+  image: string;
+  name: string | null;
+  /** Empty: the image's own. */
+  entrypoint: string[];
+  command: string[];
+  /** `KEY=value`; may hold secrets. */
+  env: string[];
+  ports: PortPublish[];
+  mounts: RunMount[];
+  /** null: bridge. */
+  network: string | null;
+  restart: RestartPolicy;
+  /** Bytes. */
+  memory: number | null;
+  cpus: number | null;
+  user: string | null;
+  workingDir: string | null;
+  labels: Record<string, string>;
+  interactive: boolean;
+  autoRemove: boolean;
+  /** Pull even when the host has the image. */
+  pull: boolean;
+}
+
+export interface RunResult {
+  id: string;
+  name: string;
+  warnings: string[];
+}
+
 /** A Compose project as commands address it. */
 export interface ComposeProject {
   name: string;
@@ -558,4 +620,47 @@ export interface ComposeSaved {
 export interface ComposeCheck {
   ok: boolean;
   output: string;
+}
+
+export type FileKind = "file" | "dir" | "symlink" | "other";
+
+/** Mirrors `nem_core::FileEntry`. */
+export interface FileEntry {
+  name: string;
+  kind: FileKind;
+  size: number;
+  /** Unix seconds. */
+  mtime: number;
+  /** Permission bits. */
+  mode: number;
+  owner: string;
+  group: string;
+  linkTarget: string | null;
+  /** What a symlink leads to; null when broken or not known. */
+  linkKind: FileKind | null;
+}
+
+export interface DirListing {
+  path: string;
+  /** Directories first, then by name. */
+  entries: FileEntry[];
+  truncated: boolean;
+  /** Read from an archive: the container is stopped or has no shell. */
+  viaArchive: boolean;
+}
+
+export interface FileContent {
+  /** Path of the file itself, after following symlinks. */
+  path: string;
+  size: number;
+  /** null for a binary file. */
+  text: string | null;
+  truncated: boolean;
+}
+
+/** A file on this computer picked to upload; the backend keeps its path. */
+export interface PickedFile {
+  id: string;
+  name: string;
+  size: number;
 }

@@ -8,6 +8,31 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Run a new container from the server header, an image's menu or page, or the
+  Command Palette: image, name, ports, volumes and folders, environment
+  variables, network, restart policy, command, entrypoint, memory and CPU
+  limits, user, working directory and labels. Pulls the image when the server
+  lacks it, and can go on in the background. A container that fails to start
+  is removed again, so the form can be fixed and retried with the same name.
+- Files tab on the container page: browse folders, preview text files, download
+  a file or a folder (as `.tar`), and upload files. Existing files are only
+  replaced after asking, and keep their mode and owner. Also works on stopped
+  containers and images without a shell, more slowly. Transfers show their
+  progress, can be cancelled, and go on while you use other screens.
+- A second source for the Events screen: saved events. A small recorder
+  container (`nem-events`), installed on a server only after asking, keeps the
+  latest 1,000 important events in a volume, so the `exec` events of health
+  checks no longer push them out. It records while the app is closed, is shared
+  by everyone who uses the server, and also feeds the Overview. It uses the
+  Docker socket, which amounts to root access on the server.
+
+### Removed
+
+- CPU and RAM columns in the container list, which never showed a value on a
+  real server. Live usage stays on each container's Stats tab.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

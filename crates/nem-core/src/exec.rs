@@ -41,7 +41,7 @@ fn is_valid_shell(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b'-' | b'+'))
 }
 
-fn is_valid_exec_user(s: &str) -> bool {
+pub(crate) fn is_valid_exec_user(s: &str) -> bool {
     let (user, group) = match s.split_once(':') {
         Some((u, g)) => (u, Some(g)),
         None => (s, None),

@@ -15,13 +15,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use nem_core::{
-    ActiveTransport, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
-    DockerEvent, EventsPage, EventsQuery, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
-    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
-    NetworksRemoved, PullResult, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
+    ActiveTransport, ContainerAction, ContainerDetail, ContainerRun, ContainerStats,
+    ContainerSummary, DirListing, DiskUsage, DockerEvent, EventStoreStatus, EventsPage,
+    EventsQuery, FileContent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
+    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
+    PullResult, RunResult, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
     VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
-use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
+use nem_docker::{Connector, DEFAULT_SOCKET, DockerApi, DockerError, HttpDocker, Upload};
+use tokio::io::AsyncWrite;
 use tokio::sync::{Mutex, OnceCell};
 
 use nem_ssh::{HostKeyCheck, SshAuth, SshConfig, SshError, SshSession, SshStream, SshTarget};
@@ -135,6 +137,30 @@ impl RemoteHost {
         self.session.disconnect().await;
     }
 
+    /// The daemon's socket on the host, for mounting it in a container.
+    async fn docker_socket(&self) -> Result<String, DockerError> {
+        if let DockerTransport::SocketForward { path } = &self.docker.connector().transport {
+            return Ok(path.clone());
+        }
+        // Where the CLI connects to, e.g. rootless `/run/user/1000/docker.sock`.
+        let out = self
+            .session
+            .exec("docker context inspect --format '{{.Endpoints.docker.Host}}'")
+            .await
+            .map_err(|e| DockerError::Transport(e.to_string()))?;
+        let host = out.stdout_trimmed();
+        if !out.success() || host.is_empty() {
+            return Ok(DEFAULT_SOCKET.to_owned());
+        }
+        match host.strip_prefix("unix://") {
+            Some(path) => Ok(path.to_owned()),
+            None => Err(DockerError::Api {
+                status: 400,
+                message: format!("Docker on this server is not on a Unix socket ({host})"),
+            }),
+        }
+    }
+
     /// CPU / memory of the host and the disk holding `docker_root`.
     ///
     /// Runs one shell command. Hosts without `/proc` (not Linux) give empty
@@ -175,12 +201,29 @@ impl DockerApi for RemoteHost {
         self.docker.disk_usage().await
     }
 
-    async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
-        self.docker.recent_events(limit).await
+    async fn recent_events(
+        &self,
+        limit: usize,
+        stored: bool,
+    ) -> Result<Vec<DockerEvent>, DockerError> {
+        self.docker.recent_events(limit, stored).await
     }
 
     async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
         self.docker.list_events(query).await
+    }
+
+    async fn event_store_status(&self) -> Result<EventStoreStatus, DockerError> {
+        self.docker.event_store_status().await
+    }
+
+    async fn install_event_store(&self) -> Result<EventStoreStatus, DockerError> {
+        let socket = self.docker_socket().await?;
+        self.docker.store_install(&socket).await
+    }
+
+    async fn remove_event_store(&self, delete_events: bool) -> Result<(), DockerError> {
+        self.docker.remove_event_store(delete_events).await
     }
 
     async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {
@@ -194,6 +237,10 @@ impl DockerApi for RemoteHost {
         volumes: bool,
     ) -> Result<(), DockerError> {
         self.docker.remove_container(id, force, volumes).await
+    }
+
+    async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+        self.docker.run_container(spec).await
     }
 
     async fn inspect_container(&self, id: &str) -> Result<ContainerDetail, DockerError> {
@@ -210,6 +257,28 @@ impl DockerApi for RemoteHost {
 
     async fn container_stats(&self, id: &str) -> Result<ContainerStats, DockerError> {
         self.docker.container_stats(id).await
+    }
+
+    async fn list_files(&self, id: &str, path: &str) -> Result<DirListing, DockerError> {
+        self.docker.list_files(id, path).await
+    }
+
+    async fn read_file(&self, id: &str, path: &str) -> Result<FileContent, DockerError> {
+        self.docker.read_file(id, path).await
+    }
+
+    async fn download_file(
+        &self,
+        id: &str,
+        path: &str,
+        directory: bool,
+        out: &mut (dyn AsyncWrite + Unpin + Send),
+    ) -> Result<(), DockerError> {
+        self.docker.download_file(id, path, directory, out).await
+    }
+
+    async fn upload_file(&self, id: &str, dir: &str, file: Upload<'_>) -> Result<(), DockerError> {
+        self.docker.upload_file(id, dir, file).await
     }
 
     async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {

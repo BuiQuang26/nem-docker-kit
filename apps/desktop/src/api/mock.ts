@@ -16,11 +16,13 @@ import type {
   ContainerAction,
   ContainerDetail,
   ContainerGroup,
+  ContainerRun,
   ContainerStats,
   ContainerState,
   ContainerSummary,
   DiskUsage,
   DockerEvent,
+  EventStoreStatus,
   EventsPage,
   EventsQuery,
   HostStats,
@@ -38,6 +40,7 @@ import type {
   ServerInfo,
   ProbeReport,
   PullResult,
+  RunResult,
   ServerInput,
   ServerListItem,
   ServerProfile,
@@ -48,6 +51,7 @@ import type {
   VolumeUsage,
   VolumesRemoved,
 } from "./types";
+import { mockList, mockRead } from "./mockFiles";
 import { cidrContains, isBlockStart, isValidAlias, isValidNetworkName, parseCidr, parseIp } from "../lib/networks";
 
 const MB = 1024 * 1024;
@@ -445,12 +449,37 @@ function isNoisyEvent(action: string): boolean {
     action === "detach" ||
     action === "resize" ||
     action === "top" ||
-    action === "copy"
+    action === "copy" ||
+    action === "archive-path" ||
+    action === "extract-to-dir"
   );
 }
 
+/** Servers with the recorder (`true`), or only its volume (`false`). */
+const recorders: Record<string, boolean> = {};
+
+const recorderStatus = (serverId: string): EventStoreStatus => ({
+  state: recorders[serverId] ? "recording" : "missing",
+  hasVolume: serverId in recorders,
+  error: null,
+});
+
+const UNSTORED = new Set(["kill", "mount", "unmount", "connect", "disconnect"]);
+
 function listMockEvents(serverId: string, query: EventsQuery = {}): EventsPage {
   const current = now();
+  if (query.stored) {
+    if (!recorders[serverId]) throw fail("noEventStore", "the event store is not installed on this server");
+    const since = query.since ?? (query.windowSecs != null ? current - query.windowSecs : 0);
+    const events = eventsOf(serverId).filter(
+      (e) =>
+        e.time >= since &&
+        !isNoisyEvent(e.action) &&
+        !UNSTORED.has(e.action) &&
+        (query.afterNano == null || e.timeNano == null || BigInt(e.timeNano) > BigInt(query.afterNano)),
+    );
+    return { events: events.slice(0, 1000), serverTime: current, truncated: false, hiddenNoisy: 0 };
+  }
   const maxWin = 7 * DAY;
   const since =
     query.since != null
@@ -1088,6 +1117,47 @@ function pruneNetworks(id: string): NetworksRemoved {
   return { deleted };
 }
 
+/** How the containers made here were asked for, by id. */
+const runSpecs = new Map<string, ContainerRun>();
+
+async function runContainer(id: string, spec: ContainerRun): Promise<RunResult> {
+  const host = hosts[id];
+  const known = () => storeOf(id).find((i) => i.id === spec.image || i.tags.includes(withDefaultTag(spec.image)));
+  if (!spec.image.startsWith("sha256:") && (spec.pull || !known())) await pullImage(id, spec.image);
+  const hex = fakeHex(`run-${Date.now()}`);
+  const name = spec.name ?? `sample_${hex.slice(0, 6)}`;
+  if (host.containers.some((x) => x.name === name))
+    throw fail("dockerConflict", `Conflict. The container name "/${name}" is already in use`);
+  const net = findNetwork(id, spec.network ?? "bridge");
+  const ports = (net.network.driver === "host" ? [] : spec.ports).map((p, i) => ({
+    ip: p.hostIp ?? "0.0.0.0",
+    privatePort: p.containerPort,
+    publicPort: p.hostPort ?? 32768 + i,
+    protocol: p.protocol as string,
+  }));
+  for (const p of ports) {
+    const taken = host.containers.some(
+      (x) => ACTIVE.has(x.state) && x.ports.some((o) => o.publicPort === p.publicPort && o.protocol === p.protocol),
+    );
+    if (taken) throw fail("docker", `Bind for ${p.ip}:${p.publicPort} failed: port is already allocated`);
+  }
+  const vols = spec.mounts.filter((m) => m.kind === "volume");
+  for (const m of vols) createVolume(id, { name: m.source, driver: null, labels: {}, driverOpts: {} });
+  const ct = c(name, spec.image, "running", "Up 1 second", 0, [], null, [0.5, 32, (spec.memory ?? GB) / MB]);
+  ct.id = hex;
+  ct.imageId = known()!.id;
+  ct.ports = ports;
+  ct.volumes = vols.map((m) => ({ name: m.source, destination: m.target, readOnly: m.readOnly }));
+  joinNetwork(id, ct, net);
+  host.containers.push(ct);
+  runSpecs.set(ct.id, spec);
+  host.info.containersTotal = host.containers.length;
+  host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
+  for (const action of ["create", "start"])
+    recordMockEvent(id, "container", action, name, { actorId: ct.id, attributes: { image: spec.image } });
+  return { id: ct.id, name, warnings: [] };
+}
+
 function volumeUsageOf(id: string): VolumeUsage[] {
   return volumeStoreOf(id).map((v) => ({
     name: v.volume.name,
@@ -1487,6 +1557,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "disk_usage":
     case "recent_events":
     case "list_events":
+    case "event_store_status":
+    case "install_event_store":
+    case "remove_event_store":
     case "host_stats": {
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (!hosts[p.id] || connections[p.id]?.state !== "connected")
@@ -1507,6 +1580,17 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       }
       if (cmd === "list_events") {
         return listMockEvents(p.id, (args?.query as EventsQuery | undefined) ?? {}) as T;
+      }
+      if (cmd === "event_store_status") return recorderStatus(p.id) as T;
+      if (cmd === "install_event_store") {
+        await new Promise((r) => setTimeout(r, 1200)); // pulls an image
+        recorders[p.id] = true;
+        return recorderStatus(p.id) as T;
+      }
+      if (cmd === "remove_event_store") {
+        if (args!.deleteEvents) delete recorders[p.id];
+        else if (p.id in recorders) recorders[p.id] = false;
+        return undefined as T;
       }
       return hostStats(p.id) as T;
     }
@@ -1584,6 +1668,11 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           return pruneNetworks(p.id) as T;
       }
     }
+    case "run_container":
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (!hosts[p.id] || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
+      return (await runContainer(p.id, args!.spec as ContainerRun)) as T;
     case "list_compose_files":
     case "check_compose_file":
     case "save_compose_file":
@@ -1607,7 +1696,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "remove_container":
     case "inspect_container":
     case "container_logs":
-    case "container_stats": {
+    case "container_stats":
+    case "list_container_files":
+    case "read_container_file": {
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       const host = hosts[p.id];
       if (!host || connections[p.id]?.state !== "connected")
@@ -1657,6 +1748,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         });
         return undefined as T;
       }
+      if (cmd === "list_container_files")
+        return mockList(target.id, args!.path as string, target.state !== "running") as T;
+      if (cmd === "read_container_file") return mockRead(target.id, args!.path as string) as T;
       if (cmd === "inspect_container") return inspectOf(target, networkStoreOf(p.id)) as T;
       if (cmd === "container_logs") return logsOf(target, args!.query as LogsQuery) as T;
       return statsOf(target) as T;
@@ -1787,7 +1881,7 @@ function inspectOf(t: ContainerSummary, nets: MockNetwork[]): ContainerDetail {
     image: t.image,
     imageId: `sha256:${t.id.split("").reverse().join("")}`,
     state: t.state,
-    startedAt: t.created + 5,
+    startedAt: Math.min(t.created + 5, now()),
     finishedAt: running ? null : now() - 3600,
     exitCode: t.exitCode,
     oomKilled: false,
@@ -1833,6 +1927,27 @@ function inspectOf(t: ContainerSummary, nets: MockNetwork[]): ContainerDetail {
     memoryLimit: t.stats?.memLimitBytes ?? null,
     cpuLimit: 2,
   };
+  const spec = runSpecs.get(t.id);
+  if (spec) {
+    Object.assign(detail, {
+      health: null,
+      restartPolicy: spec.restart,
+      command: [...spec.entrypoint, ...spec.command].join(" "),
+      workingDir: spec.workingDir,
+      user: spec.user,
+      tty: spec.interactive,
+      env: spec.env,
+      labels: spec.labels,
+      mounts: [
+        ...detail.mounts.filter((m) => m.kind === "volume"),
+        ...spec.mounts
+          .filter((m) => m.kind === "bind")
+          .map((m) => ({ kind: "bind", name: null, source: m.source, destination: m.target, readOnly: m.readOnly })),
+      ],
+      memoryLimit: spec.memory,
+      cpuLimit: spec.cpus,
+    } satisfies Partial<ContainerDetail>);
+  }
   return { ...detail, raw: JSON.stringify({ Id: t.id, Name: `/${t.name}`, Note: "sample data", ...detail }, null, 2) };
 }
 

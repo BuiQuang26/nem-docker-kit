@@ -50,6 +50,7 @@ interface Props {
   onToggleTerminal: () => void;
   onExec: (c: { id: string; name: string }) => void;
   onNewTerminalTab: () => void;
+  onRun: () => void;
 }
 
 type GroupKey =
@@ -65,7 +66,7 @@ type GroupKey =
 type LeadVisual =
   | { kind: "conn"; connection: ConnectionState }
   | { kind: "container"; state: ContainerState; exitCode: number | null }
-  | { kind: "icon"; name: "plus" | "edit" | "power" | "terminal" };
+  | { kind: "icon"; name: "plus" | "edit" | "power" | "terminal" | "play" };
 
 type PaletteAction =
   | { kind: "server"; id: ServerId }
@@ -82,6 +83,7 @@ type PaletteAction =
   | { kind: "toggleTerminal" }
   | { kind: "exec"; id: string; name: string }
   | { kind: "newTerminalTab" }
+  | { kind: "run" }
   | { kind: "language"; code: string };
 
 interface PaletteItem {
@@ -205,6 +207,7 @@ export function CommandPalette({
   onToggleTerminal,
   onExec,
   onNewTerminalTab,
+  onRun,
 }: Props) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "vi";
@@ -414,6 +417,15 @@ export function CommandPalette({
       if (connected) {
         items.push(
           makeItem({
+            id: "action:run",
+            group: "actions",
+            title: t("commandPalette.runContainer", { name: currentServer.profile.name }),
+            lead: { kind: "icon", name: "play" },
+            keywords: `docker run container create new ${currentServer.profile.name} chay tao moi`,
+            defaultVisible: true,
+            action: { kind: "run" },
+          }),
+          makeItem({
             id: "action:terminal",
             group: "actions",
             title: terminalShown
@@ -616,6 +628,9 @@ export function CommandPalette({
         break;
       case "newTerminalTab":
         onNewTerminalTab();
+        break;
+      case "run":
+        onRun();
         break;
       case "language":
         void i18n.changeLanguage(a.code);

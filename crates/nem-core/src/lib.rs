@@ -8,9 +8,11 @@ pub mod compose;
 pub mod container;
 pub mod detail;
 pub mod exec;
+pub mod files;
 pub mod host;
 pub mod image;
 pub mod network;
+pub mod run;
 pub mod server;
 pub mod volume;
 
@@ -29,8 +31,10 @@ pub use detail::{
     NetworkAttachment, is_valid_container_ref,
 };
 pub use exec::ExecTarget;
+pub use files::{DirListing, FileContent, FileEntry, FileKind, is_valid_file_name, sort_entries};
 pub use host::{
-    DiskPart, DiskUsage, DockerEvent, EventsPage, EventsQuery, FsUsage, HostStats, ImageSummary,
+    DiskPart, DiskUsage, DockerEvent, EventStoreState, EventStoreStatus, EventsPage, EventsQuery,
+    FsUsage, HostStats, ImageSummary,
 };
 pub use image::{
     ImageDetail, ImageLayer, ImagesRemoved, PullResult, is_valid_image_ref, with_default_tag,
@@ -39,6 +43,10 @@ pub use network::{
     IpamPool, NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint, NetworkFields,
     NetworkSummary, NetworksRemoved, is_predefined_network, is_valid_alias, is_valid_network_ref,
     parse_cidr,
+};
+pub use run::{
+    ContainerRun, PortPublish, RestartPolicy, RunMount, RunMountKind, RunResult,
+    is_valid_container_name,
 };
 pub use server::{
     ActiveTransport, AuthMethod, ConnectionState, ServerId, ServerInfo, ServerProfile,

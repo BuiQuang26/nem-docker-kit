@@ -13,19 +13,21 @@ use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use nem_core::{
-    ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
-    EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
-    ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ContainerAction, ContainerDetail, ContainerRun, ContainerStats, ContainerSummary, DirListing,
+    DiskUsage, DockerEvent, EventStoreStatus, EventsPage, EventsQuery, FileContent, ImageDetail,
+    ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
+    NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail,
+    VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
 use crate::{
     ALLOWED_EVENT_KINDS, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENT_WINDOW_SECS, MAX_EVENTS,
-    MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, STOP_TIMEOUT_SECS, check_container_ref,
-    check_image_ref, check_network_ref, check_volume_name, container, image, is_noisy_event,
-    network, parse, volume,
+    MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, RUN_TIMEOUT_SECS, STOP_TIMEOUT_SECS,
+    Upload, check_container_ref, check_image_ref, check_network_ref, check_run_spec,
+    check_volume_name, container, event_store, image, is_noisy_event, is_overview_event, network,
+    parse, run, stored_page, volume,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -41,6 +43,8 @@ pub struct HttpDocker<C: Connector> {
     /// API version negotiated with the daemon (`ApiVersion` of `/version`).
     api_version: Mutex<Option<String>>,
     pub(crate) timeout: Duration,
+    /// Stored events read so far, see [`crate::event_store`].
+    pub(crate) event_store: Mutex<Option<event_store::Cache>>,
 }
 
 impl<C: Connector> HttpDocker<C> {
@@ -50,6 +54,7 @@ impl<C: Connector> HttpDocker<C> {
             conn: Mutex::new(None),
             api_version: Mutex::new(None),
             timeout: Duration::from_secs(30),
+            event_store: Mutex::new(None),
         }
     }
 
@@ -79,7 +84,7 @@ impl<C: Connector> HttpDocker<C> {
         self.request(Method::GET, path).await
     }
 
-    async fn versioned_get(&self, path: &str) -> Result<Bytes, DockerError> {
+    pub(crate) async fn versioned_get(&self, path: &str) -> Result<Bytes, DockerError> {
         let path = self.versioned(path).await?;
         self.get(&path).await
     }
@@ -95,12 +100,12 @@ impl<C: Connector> HttpDocker<C> {
         Ok(prefixed)
     }
 
-    async fn request(&self, method: Method, path: &str) -> Result<Bytes, DockerError> {
+    pub(crate) async fn request(&self, method: Method, path: &str) -> Result<Bytes, DockerError> {
         self.request_with(method, path, Bytes::new()).await
     }
 
     /// A request with a JSON body.
-    async fn request_with(
+    pub(crate) async fn request_with(
         &self,
         method: Method,
         path: &str,
@@ -109,6 +114,15 @@ impl<C: Connector> HttpDocker<C> {
         tokio::time::timeout(self.timeout, self.request_inner(method, path, body))
             .await
             .map_err(|_| DockerError::Transport(format!("{path}: timed out")))?
+    }
+
+    /// Unix seconds on the daemon's clock. `until` of `GET /events` must not
+    /// be ahead of it, or the stream stays open until then.
+    pub(crate) async fn daemon_now(&self) -> Result<i64, DockerError> {
+        let info = parse::info_from_json(&self.versioned_get("/info").await?)?;
+        parse::unix_from_rfc3339(&info.system_time).ok_or_else(|| {
+            DockerError::Transport(format!("cannot read daemon time {:?}", info.system_time))
+        })
     }
 
     /// Whether the negotiated API version is at least `1.<minor>`.
@@ -191,7 +205,7 @@ impl<C: Connector> HttpDocker<C> {
             .map_err(|_| DockerError::Transport(format!("{path}: timed out")))?
     }
 
-    async fn open(&self) -> Result<SendRequest<Full<Bytes>>, DockerError> {
+    pub(crate) async fn open(&self) -> Result<SendRequest<Full<Bytes>>, DockerError> {
         let stream = self.connector.connect().await?;
         let (sender, connection) = http1::handshake(TokioIo::new(stream))
             .await
@@ -292,13 +306,23 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         parse::disk_usage_from_json(&self.get(&path).await?)
     }
 
-    async fn recent_events(&self, limit: usize) -> Result<Vec<DockerEvent>, DockerError> {
-        // `until` must not be ahead of the daemon's clock, or the stream
-        // stays open until then: take "now" from the daemon itself.
-        let info = parse::info_from_json(&self.get(&self.versioned("/info").await?).await?)?;
-        let now = parse::unix_from_rfc3339(&info.system_time).ok_or_else(|| {
-            DockerError::Transport(format!("cannot read daemon time {:?}", info.system_time))
-        })?;
+    async fn recent_events(
+        &self,
+        limit: usize,
+        stored: bool,
+    ) -> Result<Vec<DockerEvent>, DockerError> {
+        if stored {
+            match self.stored_events().await {
+                Ok((mut events, _)) => {
+                    events.retain(is_overview_event);
+                    events.truncate(limit);
+                    return Ok(events);
+                }
+                Err(DockerError::NoEventStore) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let now = self.daemon_now().await?;
         let filters = events_filter();
 
         // A container in a restart loop logs thousands of events a day, so
@@ -321,10 +345,11 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
     }
 
     async fn list_events(&self, query: &EventsQuery) -> Result<EventsPage, DockerError> {
-        let info = parse::info_from_json(&self.get(&self.versioned("/info").await?).await?)?;
-        let now = parse::unix_from_rfc3339(&info.system_time).ok_or_else(|| {
-            DockerError::Transport(format!("cannot read daemon time {:?}", info.system_time))
-        })?;
+        if query.stored {
+            let (events, now) = self.stored_events().await?;
+            return Ok(stored_page(events, now, query));
+        }
+        let now = self.daemon_now().await?;
         let since = match query.since {
             Some(s) => s.clamp(now.saturating_sub(MAX_EVENT_WINDOW_SECS), now),
             None => {
@@ -376,6 +401,18 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             truncated,
             hidden_noisy,
         })
+    }
+
+    async fn event_store_status(&self) -> Result<EventStoreStatus, DockerError> {
+        self.store_status().await
+    }
+
+    async fn install_event_store(&self) -> Result<EventStoreStatus, DockerError> {
+        self.store_install(event_store::DEFAULT_SOCKET).await
+    }
+
+    async fn remove_event_store(&self, delete_events: bool) -> Result<(), DockerError> {
+        self.store_remove(delete_events).await
     }
 
     async fn container_action(&self, id: &str, action: ContainerAction) -> Result<(), DockerError> {
@@ -440,6 +477,53 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         Ok(lines)
     }
 
+    async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+        check_run_spec(spec)?;
+        if spec.pull && !spec.image_is_id() {
+            self.pull_image(&spec.image).await?;
+        }
+        let path = match &spec.name {
+            Some(n) => format!("/containers/create?name={}", percent_encode(n)),
+            None => "/containers/create".to_owned(),
+        };
+        let path = self.versioned(&path).await?;
+        let body = Bytes::from(run::create_body(spec).to_string());
+        let wait = Duration::from_secs(RUN_TIMEOUT_SECS);
+        let create = || self.request_alone(Method::POST, &path, body.clone(), wait);
+        let answer = match create().await {
+            Err(e) if run::is_missing_image(&e) && !spec.image_is_id() => {
+                self.pull_image(&spec.image).await?;
+                create().await?
+            }
+            other => other?,
+        };
+        let (id, warnings) = run::created_from_json(&answer)?;
+
+        // Asked before the start: a short `--rm` container may be gone after.
+        let name = match &spec.name {
+            Some(n) => n.clone(),
+            None => match self.inspect_container(&id).await {
+                Ok(d) => d.name,
+                Err(_) => id.chars().take(12).collect(),
+            },
+        };
+        let start = self.versioned(&format!("/containers/{id}/start")).await?;
+        if let Err(e) = self
+            .request_alone(Method::POST, &start, Bytes::new(), wait)
+            .await
+        {
+            // Only when the daemon said no: after a broken connection the
+            // container may well be running.
+            if matches!(e, DockerError::Api { .. })
+                && let Err(left) = self.remove_container(&id, false, true).await
+            {
+                tracing::warn!(container = %id, "could not remove the failed container: {left}");
+            }
+            return Err(e);
+        }
+        Ok(RunResult { id, name, warnings })
+    }
+
     async fn container_stats(&self, id: &str) -> Result<ContainerStats, DockerError> {
         check_container_ref(id)?;
         // one-shot: answer at once instead of waiting a second for a second
@@ -452,6 +536,28 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
                 ))
                 .await?,
         )
+    }
+
+    async fn list_files(&self, id: &str, path: &str) -> Result<DirListing, DockerError> {
+        self.files_list(id, path).await
+    }
+
+    async fn read_file(&self, id: &str, path: &str) -> Result<FileContent, DockerError> {
+        self.files_read(id, path).await
+    }
+
+    async fn download_file(
+        &self,
+        id: &str,
+        path: &str,
+        directory: bool,
+        out: &mut (dyn AsyncWrite + Unpin + Send),
+    ) -> Result<(), DockerError> {
+        self.files_download(id, path, directory, out).await
+    }
+
+    async fn upload_file(&self, id: &str, dir: &str, file: Upload<'_>) -> Result<(), DockerError> {
+        self.files_upload(id, dir, file).await
     }
 
     async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {
@@ -708,7 +814,7 @@ fn events_kind_filter(kinds: &[String]) -> Option<String> {
 }
 
 /// Percent-encodes everything but RFC 3986 unreserved characters.
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {

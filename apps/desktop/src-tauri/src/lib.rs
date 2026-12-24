@@ -3,6 +3,7 @@ mod error;
 mod form;
 mod state;
 mod terminal;
+mod transfer;
 
 use tauri::Manager;
 use tracing_subscriber::EnvFilter;
@@ -31,12 +32,21 @@ pub fn run() {
             commands::disk_usage,
             commands::recent_events,
             commands::list_events,
+            commands::event_store_status,
+            commands::install_event_store,
+            commands::remove_event_store,
             commands::host_stats,
             commands::container_action,
             commands::remove_container,
             commands::inspect_container,
             commands::container_logs,
             commands::container_stats,
+            commands::list_container_files,
+            commands::read_container_file,
+            transfer::download_container_file,
+            transfer::pick_upload_files,
+            transfer::upload_container_file,
+            transfer::cancel_transfer,
             commands::inspect_image,
             commands::pull_image,
             commands::remove_image,
@@ -50,6 +60,7 @@ pub fn run() {
             commands::list_networks,
             commands::inspect_network,
             commands::create_network,
+            commands::run_container,
             commands::remove_network,
             commands::connect_network,
             commands::disconnect_network,

@@ -106,6 +106,10 @@ pub struct EventsQuery {
     /// Include noisy plumbing actions (`exec_*`, `attach`, `detach`, `resize`, `top`).
     #[serde(default)]
     pub include_noisy: bool,
+    /// Read the events the event store saved on the server instead of the
+    /// daemon's own memory. Without `window_secs`: all of them.
+    #[serde(default)]
+    pub stored: bool,
     /// Maximum number of newest events to return.
     #[serde(default)]
     pub limit: Option<usize>,
@@ -123,6 +127,29 @@ pub struct EventsPage {
     /// Number of noisy events (`exec_*`, `attach`, …) filtered out when `include_noisy` was false.
     #[serde(default)]
     pub hidden_noisy: usize,
+}
+
+/// What the container that saves important events is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EventStoreState {
+    /// Not installed on this server.
+    Missing,
+    Recording,
+    /// There, but stopped or paused.
+    Stopped,
+    /// Keeps restarting.
+    Failing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventStoreStatus {
+    pub state: EventStoreState,
+    /// Its volume exists, maybe with events of an earlier container.
+    pub has_volume: bool,
+    /// Why it is failing.
+    pub error: Option<String>,
 }
 
 /// CPU and memory of the Docker host, read from `/proc` over SSH.

@@ -13,6 +13,7 @@ import type {
   ImageSummary,
   ServerOverview,
 } from "../api/types";
+import { readEventSource } from "../lib/eventSource";
 import { eventTone } from "../lib/events";
 import { formatBytes } from "../lib/format";
 import { isError } from "./ContainersView";
@@ -42,9 +43,10 @@ export function OverviewView({ overview, groups, onOpen, onOpenStack }: Props) {
     queryFn: () => api.listImages(id),
     refetchInterval: 60_000,
   });
+  const storedEvents = readEventSource(id) === "stored";
   const events = useQuery({
-    queryKey: ["events", id],
-    queryFn: () => api.recentEvents(id),
+    queryKey: ["events", id, storedEvents],
+    queryFn: () => api.recentEvents(id, storedEvents),
     refetchInterval: 30_000,
   });
   const disk = useQuery({

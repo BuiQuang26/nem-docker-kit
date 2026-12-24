@@ -23,6 +23,8 @@ interface Props {
   onOpenOverview: () => void;
   onBack: () => void;
   onOpenContainer: (id: string) => void;
+  /** Opens the Run container form for this image. */
+  onRun: (ref: string) => void;
 }
 
 export function ImageDetailView({
@@ -34,6 +36,7 @@ export function ImageDetailView({
   onOpenOverview,
   onBack,
   onOpenContainer,
+  onRun,
 }: Props) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
@@ -116,6 +119,9 @@ export function ImageDetailView({
           </div>
         </div>
         <div className="actions">
+          <button type="button" className="btn" onClick={() => onRun(d.tags[0] ?? d.id)}>
+            {t("server.run")}
+          </button>
           {d.tags.length > 0 && (
             <button
               type="button"
