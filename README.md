@@ -135,7 +135,7 @@ npm run tauri dev
 Prebuilt installers are not published: [releases](https://github.com/BuiQuang26/nem-docker-kit/releases) are source-only, so you build the app yourself. To build a specific release, check out its tag:
 
 ```bash
-git clone --branch v0.2.0 --depth 1 https://github.com/BuiQuang26/nem-docker-kit.git
+git clone --branch v0.2.1 --depth 1 https://github.com/BuiQuang26/nem-docker-kit.git
 cd nem-docker-kit/apps/desktop
 npm ci
 npm run tauri build
