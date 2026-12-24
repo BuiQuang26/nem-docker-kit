@@ -48,6 +48,7 @@ interface Props {
   onConnect: (id: ServerId) => void;
   onDisconnect: (id: ServerId) => void;
   onToggleTerminal: () => void;
+  onExec: (c: { id: string; name: string }) => void;
   onNewTerminalTab: () => void;
 }
 
@@ -79,6 +80,7 @@ type PaletteAction =
   | { kind: "connect"; id: ServerId }
   | { kind: "disconnect"; id: ServerId }
   | { kind: "toggleTerminal" }
+  | { kind: "exec"; id: string; name: string }
   | { kind: "newTerminalTab" }
   | { kind: "language"; code: string };
 
@@ -201,6 +203,7 @@ export function CommandPalette({
   onConnect,
   onDisconnect,
   onToggleTerminal,
+  onExec,
   onNewTerminalTab,
 }: Props) {
   const { t, i18n } = useTranslation();
@@ -415,7 +418,10 @@ export function CommandPalette({
             group: "actions",
             title: terminalShown
               ? t("commandPalette.hideTerminal", { name: currentServer.profile.name })
-              : t("commandPalette.openTerminal", { name: currentServer.profile.name }),
+              : // Existing tabs are shown as they are, and may all be container shells.
+                t(terminalCount > 0 ? "commandPalette.showTerminal" : "commandPalette.openTerminal", {
+                  name: currentServer.profile.name,
+                }),
             lead: { kind: "icon", name: "terminal" },
             meta: "Ctrl+`",
             keywords: `terminal ssh shell console bash ${currentServer.profile.name} mo dong`,
@@ -435,6 +441,22 @@ export function CommandPalette({
               action: { kind: "newTerminalTab" },
             }),
           );
+        }
+        if (terminalCount < MAX_TERMINALS_PER_SERVER) {
+          for (const c of (groups ?? []).flatMap((g) => g.containers)) {
+            if (c.state !== "running") continue;
+            items.push(
+              makeItem({
+                id: `action:exec:${c.id}`,
+                group: "actions",
+                title: t("commandPalette.execContainer", { name: c.name }),
+                lead: { kind: "icon", name: "terminal" },
+                keywords: `docker exec terminal shell console bash ${c.name} mo`,
+                defaultVisible: false,
+                action: { kind: "exec", id: c.id, name: c.name },
+              }),
+            );
+          }
         }
         items.push(
           makeItem({
@@ -588,6 +610,9 @@ export function CommandPalette({
         break;
       case "toggleTerminal":
         onToggleTerminal();
+        break;
+      case "exec":
+        onExec({ id: a.id, name: a.name });
         break;
       case "newTerminalTab":
         onNewTerminalTab();

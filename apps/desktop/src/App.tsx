@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from "react-i18next";
 
 import { api } from "./api/client";
-import { MAX_TERMINALS_PER_SERVER } from "./api/terminal";
+import { MAX_TERMINALS_PER_SERVER, type ExecOptions } from "./api/terminal";
 import type {
   CommandError,
   ComposeProject,
@@ -18,6 +18,7 @@ import { ComposeView, type Stack } from "./components/ComposeView";
 import { ContainerDetailView } from "./components/ContainerDetail";
 import { ContainersView } from "./components/ContainersView";
 import { EventsView } from "./components/EventsView";
+import { ExecDialog } from "./components/ExecDialog";
 import { ImageDetailView } from "./components/ImageDetail";
 import { ImagesView } from "./components/ImagesView";
 import { NetworkDetailView } from "./components/NetworkDetail";
@@ -94,8 +95,10 @@ export function App() {
     setOpenStack(name);
   };
   const [dialog, setDialog] = useState<DialogState>(null);
+  /** Container whose shell and user are being chosen. */
+  const [execDialog, setExecDialog] = useState<{ id: string; name: string } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  /** Servers with SSH terminals, in opening order, and whether the panel is shown.
+  /** Servers with terminals (SSH or container shells), in opening order, and whether the panel is shown.
    *  Hidden terminals (other server selected, or toggled off) keep their shells. */
   const [terminals, setTerminals] = useState<ServerTerminals[]>([]);
   const tabSeqRef = useRef(0);
@@ -112,12 +115,15 @@ export function App() {
     });
   }, []);
 
-  const addTerminalTab = useCallback((id: ServerId) => {
+  const addTerminalTab = useCallback((id: ServerId, exec?: TerminalTabItem["exec"]) => {
     setTerminals((all) => {
       const existing = all.find((x) => x.id === id);
       if (!existing) {
         const key = newTabKey();
-        return [...all, { id, shown: true, tabs: [{ key, num: 1 }], activeTabKey: key, nextNum: 2 }];
+        return [
+          ...all,
+          { id, shown: true, tabs: [{ key, num: 1, exec }], activeTabKey: key, nextNum: exec ? 1 : 2 },
+        ];
       }
       if (existing.tabs.length >= MAX_TERMINALS_PER_SERVER) {
         return all.map((x) => (x.id === id ? { ...x, shown: true } : x));
@@ -128,9 +134,9 @@ export function App() {
           ? {
               ...x,
               shown: true,
-              tabs: [...x.tabs, { key, num: x.nextNum }],
+              tabs: [...x.tabs, { key, num: x.nextNum, exec }],
               activeTabKey: key,
-              nextNum: x.nextNum + 1,
+              nextNum: exec ? x.nextNum : x.nextNum + 1,
             }
           : x,
       );
@@ -330,6 +336,10 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [serverId, connected, toggleTerminal]);
+  const terminalsFull = (currentTerminal?.tabs.length ?? 0) >= MAX_TERMINALS_PER_SERVER;
+  const openExec = (c: { id: string; name: string }, options?: ExecOptions) => {
+    if (serverId) addTerminalTab(serverId, { ...options, container: c.id, name: c.name });
+  };
   const listed = serverList.find((s) => s.profile.id === serverId);
   // While the overview loads or fails, the header still comes from the server
   // list, so Edit stays reachable when the server cannot be reached.
@@ -533,6 +543,9 @@ export function App() {
               serverName={overview.data.profile.name}
               production={overview.data.profile.production}
               containerId={openContainer}
+              terminalsFull={terminalsFull}
+              onExec={openExec}
+              onExecWith={setExecDialog}
               onOpenOverview={() => setTab("overview")}
               onBack={() => setOpenContainer(null)}
               onOpenStack={showStack}
@@ -545,6 +558,9 @@ export function App() {
               serverId={overview.data.profile.id}
               production={overview.data.profile.production}
               groups={groups.data}
+              terminalsFull={terminalsFull}
+              onExec={openExec}
+              onExecWith={setExecDialog}
               onOpen={setOpenContainer}
             />
           ) : (
@@ -604,8 +620,19 @@ export function App() {
           onToggleTerminal={() => {
             if (serverId) toggleTerminal(serverId);
           }}
+          onExec={openExec}
           onNewTerminalTab={() => {
             if (serverId) addTerminalTab(serverId);
+          }}
+        />
+      )}
+      {execDialog && (
+        <ExecDialog
+          name={execDialog.name}
+          onCancel={() => setExecDialog(null)}
+          onOpen={(options) => {
+            openExec(execDialog, options);
+            setExecDialog(null);
           }}
         />
       )}

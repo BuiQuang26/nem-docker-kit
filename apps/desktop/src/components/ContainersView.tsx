@@ -49,11 +49,16 @@ interface Props {
   production: boolean;
   groups: ContainerGroup[];
   onOpen: (containerId: string) => void;
+  /** Opens a shell in a container. */
+  onExec: (c: ContainerSummary) => void;
+  onExecWith: (c: ContainerSummary) => void;
+  /** No room for another terminal on this server. */
+  terminalsFull: boolean;
   /** Opens a Compose project's page. */
   onOpenStack: (project: string) => void;
 }
 
-export function ContainersView({ serverId, production, groups, onOpen, onOpenStack }: Props) {
+export function ContainersView({ serverId, production, groups, onOpen, onExec, onExecWith, terminalsFull, onOpenStack }: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -172,6 +177,9 @@ export function ContainersView({ serverId, production, groups, onOpen, onOpenSta
             onToggle={toggle}
             onAction={(verb, c) => actions.request(verb, [c])}
             onOpen={onOpen}
+            onExec={onExec}
+            onExecWith={onExecWith}
+            terminalsFull={terminalsFull}
             onOpenStack={onOpenStack}
           />
         ))}
@@ -190,10 +198,26 @@ interface GroupProps {
   onToggle: (ids: string[], on: boolean) => void;
   onAction: (verb: Verb, c: ContainerSummary) => void;
   onOpen: (id: string) => void;
+  onExec: (c: ContainerSummary) => void;
+  onExecWith: (c: ContainerSummary) => void;
+  terminalsFull: boolean;
   onOpenStack: (project: string) => void;
 }
 
-function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen, onOpenStack }: GroupProps) {
+function Group({
+  group,
+  total,
+  title,
+  picked,
+  busy,
+  onToggle,
+  onAction,
+  onOpen,
+  onExec,
+  onExecWith,
+  terminalsFull,
+  onOpenStack,
+}: GroupProps) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
   const ids = group.containers.map((c) => c.id);
@@ -287,6 +311,9 @@ function Group({ group, total, title, picked, busy, onToggle, onAction, onOpen, 
                     disabled={busy.has(c.id)}
                     label={t("containers.actionsFor", { name: c.name })}
                     onOpen={() => onOpen(c.id)}
+                    onExec={() => onExec(c)}
+                    onExecWith={() => onExecWith(c)}
+                    terminalsFull={terminalsFull}
                     onAction={(verb) => onAction(verb, c)}
                   />
                 </td>

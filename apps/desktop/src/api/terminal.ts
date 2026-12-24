@@ -1,4 +1,4 @@
-// SSH terminals: src-tauri/src/terminal.rs. Output streams over a Tauri
+// SSH and container terminals: src-tauri/src/terminal.rs. Output streams over a Tauri
 // channel; outside the Tauri window a small echo shell stands in for it.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -14,10 +14,24 @@ export type TerminalEvent =
   | { kind: "error"; message: string }
   | { kind: "closed" };
 
+export interface ExecOptions {
+  /** Shell name or path; bash, else sh, when not given. */
+  shell?: string;
+  /** `user[:group]`; the container's own user when not given. */
+  user?: string;
+}
+
+/** Mirrors `nem_core::ExecTarget`. */
+export interface ExecTarget extends ExecOptions {
+  /** Container id. */
+  container: string;
+}
+
 export interface TerminalApi {
-  /** Opens a shell; resolves to its id. Events may arrive before it resolves. */
+  /** Opens an SSH shell, or a container's when `exec` is given; resolves to its id. Events may arrive before it resolves. */
   open(
     serverId: ServerId,
+    exec: ExecTarget | null,
     cols: number,
     rows: number,
     onEvent: (event: TerminalEvent) => void,
@@ -28,10 +42,16 @@ export interface TerminalApi {
 }
 
 const tauriTerminal: TerminalApi = {
-  open(serverId, cols, rows, onEvent) {
+  open(serverId, exec, cols, rows, onEvent) {
     const channel = new Channel<TerminalEvent>();
     channel.onmessage = onEvent;
-    return invoke<string>("open_terminal", { serverId, cols, rows, onEvent: channel });
+    return invoke<string>("open_terminal", {
+      serverId,
+      exec,
+      cols,
+      rows,
+      onEvent: channel,
+    });
   },
   input: (terminalId, data) => invoke("terminal_input", { terminalId, data }),
   resize: (terminalId, cols, rows) => invoke("terminal_resize", { terminalId, cols, rows }),
@@ -43,6 +63,7 @@ const tauriTerminal: TerminalApi = {
 const PROMPT = "\x1b[32mdemo@preview\x1b[0m:\x1b[34m~\x1b[0m$ ";
 
 interface MockSession {
+  prompt: string;
   line: string;
   emit: (event: TerminalEvent) => void;
 }
@@ -57,14 +78,17 @@ function end(id: string, s: MockSession) {
 }
 
 const mockTerminal: TerminalApi = {
-  async open(_serverId, _cols, _rows, onEvent) {
+  async open(_serverId, exec, _cols, _rows, onEvent) {
     const id = `mock-${++nextId}`;
-    sessions.set(id, { line: "", emit: onEvent });
+    const prompt = exec
+      ? `${exec.user ?? "root"}@${exec.container.slice(0, 12)}:/${exec.user ? "$" : "#"} `
+      : PROMPT;
+    sessions.set(id, { prompt, line: "", emit: onEvent });
     setTimeout(
       () =>
         onEvent({
           kind: "output",
-          data: `Browser preview: no SSH here, this shell only echoes.\r\n\r\n${PROMPT}`,
+          data: `Browser preview: no SSH here, this shell only echoes.\r\n\r\n${prompt}`,
         }),
       150,
     );
@@ -82,7 +106,7 @@ const mockTerminal: TerminalApi = {
           s.emit({ kind: "output", data: out + "\r\nlogout\r\n" });
           return end(id, s);
         }
-        out += "\r\n" + (cmd ? `${cmd}: not available in the browser preview\r\n` : "") + PROMPT;
+        out += "\r\n" + (cmd ? `${cmd}: not available in the browser preview\r\n` : "") + s.prompt;
       } else if (c === "\x7f") {
         if (s.line) {
           s.line = s.line.slice(0, -1);
@@ -90,7 +114,7 @@ const mockTerminal: TerminalApi = {
         }
       } else if (c === "\x03") {
         s.line = "";
-        out += "^C\r\n" + PROMPT;
+        out += "^C\r\n" + s.prompt;
       } else if (c >= " ") {
         s.line += c;
         out += c;

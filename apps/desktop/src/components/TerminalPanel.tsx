@@ -12,7 +12,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import { MAX_TERMINALS_PER_SERVER, terminalApi, type TerminalEvent } from "../api/terminal";
+import { MAX_TERMINALS_PER_SERVER, terminalApi, type ExecTarget, type TerminalEvent } from "../api/terminal";
 import type { CommandError, ServerId } from "../api/types";
 import { onTabListKeyDown } from "../lib/tablist";
 import { installMacImeBridge } from "../lib/terminalIme";
@@ -20,7 +20,10 @@ import { Icon } from "./Icon";
 
 export interface TerminalTabItem {
   key: string;
+  /** Number of an SSH shell, for its name. */
   num: number;
+  /** Set for a container shell (docker exec). */
+  exec?: ExecTarget & { name: string };
 }
 
 type Status = "connecting" | "open" | "ended";
@@ -188,6 +191,8 @@ interface SessionHandle {
 
 interface SessionProps {
   serverId: ServerId;
+  /** Fixed for the life of the tab. */
+  exec?: TerminalTabItem["exec"];
   active: boolean;
   fontSize: number;
   onStatusChange: (status: Status) => void;
@@ -198,7 +203,7 @@ interface SessionProps {
 const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
 
 const TerminalSession = forwardRef<SessionHandle, SessionProps>(function TerminalSession(
-  { serverId, active, fontSize, onStatusChange, onRequestFind, onZoom },
+  { serverId, exec, active, fontSize, onStatusChange, onRequestFind, onZoom },
   ref,
 ) {
   const { t } = useTranslation();
@@ -213,6 +218,8 @@ const TerminalSession = forwardRef<SessionHandle, SessionProps>(function Termina
   activeRef.current = active;
   const fontSizeRef = useRef(fontSize);
   fontSizeRef.current = fontSize;
+
+  const execRef = useRef(exec);
 
   // Read callbacks/translations through refs so updates never restart the shell.
   const tRef = useRef(t);
@@ -261,10 +268,12 @@ const TerminalSession = forwardRef<SessionHandle, SessionProps>(function Termina
           break;
       }
     };
+    const e = execRef.current;
+    const target = e ? { container: e.container, shell: e.shell, user: e.user } : null;
     const openedCols = term.cols;
     const openedRows = term.rows;
     terminalApi
-      .open(serverId, openedCols, openedRows, onEvent)
+      .open(serverId, target, openedCols, openedRows, onEvent)
       .then((id) => {
         if (gen !== genRef.current) {
           void terminalApi.close(id);
@@ -280,7 +289,10 @@ const TerminalSession = forwardRef<SessionHandle, SessionProps>(function Termina
         if (gen !== genRef.current) return;
         setStatus("ended");
         const key = `errors.${err.code}`;
-        note(err.code && t(key) !== key ? t(key) : (err.message ?? String(err)));
+        const known = err.code && t(key) !== key ? t(key) : null;
+        // Docker's own words say which container and why.
+        const detail = err.code?.startsWith("docker") ? err.message : undefined;
+        note(known ? [known, detail].filter(Boolean).join(" ") : (err.message ?? String(err)));
       });
   }, [serverId, setStatus]);
 
@@ -512,6 +524,9 @@ export function TerminalPanel({
 
   const activeTab = tabs.find((x) => x.key === activeTabKey) ?? tabs[0];
   const currentTabKey = activeTab?.key ?? "";
+  const location = activeTab?.exec
+    ? `${activeTab.exec.user ? `${activeTab.exec.user}@` : ""}${activeTab.exec.name} · ${address}`
+    : address;
   const activeStatus: Status = statuses[currentTabKey] ?? "connecting";
 
   // Prune stale status entries when tabs close.
@@ -527,6 +542,14 @@ export function TerminalPanel({
       return changed ? next : prev;
     });
   }, [tabs]);
+
+  // Container names make long tabs: keep the active one in sight.
+  useEffect(() => {
+    if (!active) return;
+    panelRef.current
+      ?.querySelector(".terminal-tab.active")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active, currentTabKey, tabs.length]);
 
   // Refit active terminal after maximize toggle.
   useEffect(() => {
@@ -723,6 +746,7 @@ export function TerminalPanel({
                   role="tab"
                   className="terminal-tab-btn"
                   aria-selected={selected}
+                  title={tab.exec ? t("exec.tabTitle", { name: tab.exec.name }) : undefined}
                   tabIndex={selected ? 0 : -1}
                   onClick={() => onSelectTab(tab.key)}
                 >
@@ -730,7 +754,9 @@ export function TerminalPanel({
                     className={`terminal-dot ${st}`}
                     aria-label={t(`terminal.status.${st}`)}
                   />
-                  <span>{t("terminal.tabName", { n: tab.num })}</span>
+                  <span className="terminal-tab-name">
+                    {tab.exec ? tab.exec.name : t("terminal.tabName", { n: tab.num })}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -759,8 +785,8 @@ export function TerminalPanel({
           </button>
         </div>
 
-        <span className="mono faint terminal-address" title={address}>
-          {address}
+        <span className="mono faint terminal-address" title={location}>
+          {location}
         </span>
         {production && <span className="tag-prod">{t("server.production")}</span>}
         <span className={`terminal-status ${activeStatus}`} role="status">
@@ -911,6 +937,7 @@ export function TerminalPanel({
               else sessionRefs.current.delete(tab.key);
             }}
             serverId={serverId}
+            exec={tab.exec}
             active={active && tab.key === currentTabKey}
             fontSize={fontSize}
             onStatusChange={(st) => handleStatusChange(tab.key, st)}

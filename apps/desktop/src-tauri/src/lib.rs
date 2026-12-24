@@ -72,6 +72,15 @@ pub fn run() {
             commands::terminal_resize,
             commands::close_terminal,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running NEM Docker Kit");
+        .build(tauri::generate_context!())
+        .expect("error while running NEM Docker Kit")
+        .run(|app, event| {
+            // Docker keeps a container shell running when its stream closes.
+            // `Exit`, not `ExitRequested`: macOS sends only this one on Cmd+Q.
+            if let tauri::RunEvent::Exit = event
+                && let Some(state) = app.try_state::<state::AppState>()
+            {
+                tauri::async_runtime::block_on(state.terminals.close_all_and_wait());
+            }
+        });
 }

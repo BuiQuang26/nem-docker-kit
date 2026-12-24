@@ -216,6 +216,9 @@ export function ActionMenu({
   disabled,
   onAction,
   onOpen,
+  onExec,
+  onExecWith,
+  terminalsFull,
   label,
 }: {
   target: Target;
@@ -223,11 +226,34 @@ export function ActionMenu({
   onAction: (verb: Verb) => void;
   /** Adds "Details" at the top of the menu. */
   onOpen?: () => void;
+  /** Adds "Open terminal" for a running container. */
+  onExec?: () => void;
+  /** Adds "Open terminal with…" (shell and user) for a running container. */
+  onExecWith?: () => void;
+  /** No room for another terminal on this server. */
+  terminalsFull?: boolean;
   label: string;
 }) {
   const { t } = useTranslation();
   const items = [
     ...(onOpen ? [{ label: t("actions.details"), onClick: onOpen }] : []),
+    ...(target.state === "running"
+      ? [
+          { label: t("detail.exec"), onClick: onExec },
+          { label: t("exec.openWith"), onClick: onExecWith },
+        ].flatMap(({ label, onClick }) =>
+          onClick
+            ? [
+                {
+                  label,
+                  onClick,
+                  disabled: terminalsFull,
+                  title: terminalsFull ? t("errors.terminalLimit") : undefined,
+                },
+              ]
+            : [],
+        )
+      : []),
     ...verbsFor(target.state).map((v) => ({
       label: t(`actions.verbs.${v}`),
       danger: v === "remove" || v === "kill",

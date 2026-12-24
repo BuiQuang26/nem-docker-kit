@@ -8,18 +8,25 @@ import { formatBytes, formatPort, formatRelative } from "../lib/format";
 import { onTabListKeyDown } from "../lib/tablist";
 import { ActionMenu, type Verb, useContainerActions } from "./ContainerActions";
 import { LineChart, type StatPoint, useStatFormat, useStatsHistory } from "./ContainerStats";
+import { Icon } from "./Icon";
 import { LogsPanel } from "./LogsPanel";
 import { ContainerStateBadge } from "./Status";
 
-const TABS = ["logs", "stats", "inspect", "env", "mounts", "terminal", "files"] as const;
+const TABS = ["logs", "stats", "inspect", "env", "mounts", "files"] as const;
 type DetailTab = (typeof TABS)[number];
-const SOON: DetailTab[] = ["terminal", "files"];
+const SOON: DetailTab[] = ["files"];
 
 interface Props {
   serverId: ServerId;
   serverName: string;
   production: boolean;
   containerId: string;
+  /** Opens a shell in the container. */
+  onExec: (c: { id: string; name: string }) => void;
+  /** Asks for the shell and user first. */
+  onExecWith: (c: { id: string; name: string }) => void;
+  /** No room for another terminal on this server. */
+  terminalsFull: boolean;
   onOpenOverview: () => void;
   onBack: () => void;
   onOpenStack?: (project: string) => void;
@@ -32,6 +39,9 @@ export function ContainerDetailView({
   serverName,
   production,
   containerId,
+  onExec,
+  onExecWith,
+  terminalsFull,
   onOpenOverview,
   onBack,
   onOpenStack,
@@ -149,15 +159,23 @@ export function ContainerDetailView({
               {t("actions.verbs.start")}
             </button>
           )}
-          <button type="button" className="btn" disabled>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy || !running || terminalsFull}
+            title={!running ? t("exec.notRunning") : terminalsFull ? t("errors.terminalLimit") : undefined}
+            onClick={() => onExec(d)}
+          >
+            <Icon name="terminal" size={14} />
             {t("detail.exec")}
-            <span className="soon">{t("comingSoon.badge")}</span>
           </button>
           <ActionMenu
             target={d}
             disabled={busy}
             label={t("containers.actionsFor", { name: d.name })}
             onAction={act}
+            onExecWith={() => onExecWith(d)}
+            terminalsFull={terminalsFull}
           />
         </div>
       </header>

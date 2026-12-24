@@ -9,6 +9,7 @@
 //! transport shares the same parsing.
 
 pub mod container;
+pub mod exec;
 pub mod http;
 pub mod image;
 pub mod mock;
@@ -16,6 +17,7 @@ pub mod network;
 pub mod parse;
 pub mod volume;
 
+pub use exec::{ExecHandle, ExecStream};
 pub use http::{Connector, HttpDocker};
 
 use std::future::Future;

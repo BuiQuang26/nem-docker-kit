@@ -8,6 +8,8 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
 ### Added
 
 - Interactive SSH terminal for connected servers: multi-tab PTY login shells
@@ -17,6 +19,14 @@ While the version is `0.x`, minor releases may contain breaking changes.
   Palette actions. Keeps running while switching servers or screens, can
   reconnect after the shell exits, and closes when the server disconnects.
   Demo servers get a built-in sample shell.
+- Container terminal (`docker exec`): an interactive shell in a running
+  container, opened from the container page, the row menu or the Command
+  Palette. Picks `bash`, else `sh`, or the shell and user you choose. Opens as
+  a tab next to the SSH shells (they share the limit of 4 per server); closing
+  the tab also ends the shell inside the container.
+- Vietnamese and CJK input methods work in the terminal on macOS: the built-in
+  Telex/VNI and other system input methods, plus third-party ones such as EVKey
+  and OpenKey.
 
 ## [0.1.0] - 2026-12-20
 
@@ -41,5 +51,6 @@ First public release.
 - English and Vietnamese UI.
 - Builds from source on macOS (12+) and Windows (10/11).
 
-[Unreleased]: https://github.com/BuiQuang26/nem-docker-kit/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/BuiQuang26/nem-docker-kit/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BuiQuang26/nem-docker-kit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/BuiQuang26/nem-docker-kit/releases/tag/v0.1.0

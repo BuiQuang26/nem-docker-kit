@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "nem-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "nem-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nem-core",
  "nem-docker",
@@ -2162,7 +2162,7 @@ dependencies = [
 
 [[package]]
 name = "nem-docker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "nem-remote"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nem-core",
  "nem-docker",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "nem-secrets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keyring",
  "nem-core",
@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "nem-ssh"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nem-core",
  "russh",
@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "nem-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nem-core",
  "rusqlite",
