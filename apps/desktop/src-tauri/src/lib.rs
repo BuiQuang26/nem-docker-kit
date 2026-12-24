@@ -3,6 +3,7 @@ mod error;
 mod form;
 mod state;
 mod terminal;
+mod transfer;
 
 use tauri::Manager;
 use tracing_subscriber::EnvFilter;
@@ -37,6 +38,12 @@ pub fn run() {
             commands::inspect_container,
             commands::container_logs,
             commands::container_stats,
+            commands::list_container_files,
+            commands::read_container_file,
+            transfer::download_container_file,
+            transfer::pick_upload_files,
+            transfer::upload_container_file,
+            transfer::cancel_transfer,
             commands::inspect_image,
             commands::pull_image,
             commands::remove_image,

@@ -29,6 +29,7 @@ import { RUN_KEY, RunContainer } from "./components/RunContainer";
 import { ServerDialog } from "./components/ServerDialog";
 import { ServerHeader } from "./components/ServerHeader";
 import { Sidebar } from "./components/Sidebar";
+import { TransferBar } from "./components/TransferBar";
 import { VolumeDetailView } from "./components/VolumeDetail";
 import { VolumesView } from "./components/VolumesView";
 import { projectOf } from "./lib/compose";
@@ -601,6 +602,7 @@ export function App() {
             <p className="empty">{t("loading")}</p>
           )}
         </div>
+        <TransferBar />
         <Suspense fallback={null}>
           {terminals.map((entry) => {
             const item = serverList.find((s) => s.profile.id === entry.id);

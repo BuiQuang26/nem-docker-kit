@@ -50,6 +50,7 @@ import type {
   VolumeUsage,
   VolumesRemoved,
 } from "./types";
+import { mockList, mockRead } from "./mockFiles";
 import { cidrContains, isBlockStart, isValidAlias, isValidNetworkName, parseCidr, parseIp } from "../lib/networks";
 
 const MB = 1024 * 1024;
@@ -1655,7 +1656,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "remove_container":
     case "inspect_container":
     case "container_logs":
-    case "container_stats": {
+    case "container_stats":
+    case "list_container_files":
+    case "read_container_file": {
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       const host = hosts[p.id];
       if (!host || connections[p.id]?.state !== "connected")
@@ -1705,6 +1708,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         });
         return undefined as T;
       }
+      if (cmd === "list_container_files")
+        return mockList(target.id, args!.path as string, target.state !== "running") as T;
+      if (cmd === "read_container_file") return mockRead(target.id, args!.path as string) as T;
       if (cmd === "inspect_container") return inspectOf(target, networkStoreOf(p.id)) as T;
       if (cmd === "container_logs") return logsOf(target, args!.query as LogsQuery) as T;
       return statsOf(target) as T;

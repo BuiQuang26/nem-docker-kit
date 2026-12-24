@@ -13,11 +13,11 @@ use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use nem_core::{
-    ContainerAction, ContainerDetail, ContainerRun, ContainerStats, ContainerSummary, DiskUsage,
-    DockerEvent, EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
-    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
-    PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage,
-    VolumesRemoved,
+    ContainerAction, ContainerDetail, ContainerRun, ContainerStats, ContainerSummary, DirListing,
+    DiskUsage, DockerEvent, EventsPage, EventsQuery, FileContent, ImageDetail, ImageSummary,
+    ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
+    NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail,
+    VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
@@ -25,8 +25,8 @@ use tokio::sync::Mutex;
 use crate::{
     ALLOWED_EVENT_KINDS, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENT_WINDOW_SECS, MAX_EVENTS,
     MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, RUN_TIMEOUT_SECS, STOP_TIMEOUT_SECS,
-    check_container_ref, check_image_ref, check_network_ref, check_run_spec, check_volume_name,
-    container, image, is_noisy_event, network, parse, run, volume,
+    Upload, check_container_ref, check_image_ref, check_network_ref, check_run_spec,
+    check_volume_name, container, image, is_noisy_event, network, parse, run, volume,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -192,7 +192,7 @@ impl<C: Connector> HttpDocker<C> {
             .map_err(|_| DockerError::Transport(format!("{path}: timed out")))?
     }
 
-    async fn open(&self) -> Result<SendRequest<Full<Bytes>>, DockerError> {
+    pub(crate) async fn open(&self) -> Result<SendRequest<Full<Bytes>>, DockerError> {
         let stream = self.connector.connect().await?;
         let (sender, connection) = http1::handshake(TokioIo::new(stream))
             .await
@@ -502,6 +502,28 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         )
     }
 
+    async fn list_files(&self, id: &str, path: &str) -> Result<DirListing, DockerError> {
+        self.files_list(id, path).await
+    }
+
+    async fn read_file(&self, id: &str, path: &str) -> Result<FileContent, DockerError> {
+        self.files_read(id, path).await
+    }
+
+    async fn download_file(
+        &self,
+        id: &str,
+        path: &str,
+        directory: bool,
+        out: &mut (dyn AsyncWrite + Unpin + Send),
+    ) -> Result<(), DockerError> {
+        self.files_download(id, path, directory, out).await
+    }
+
+    async fn upload_file(&self, id: &str, dir: &str, file: Upload<'_>) -> Result<(), DockerError> {
+        self.files_upload(id, dir, file).await
+    }
+
     async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {
         check_image_ref(reference)?;
         let inspect = self
@@ -756,7 +778,7 @@ fn events_kind_filter(kinds: &[String]) -> Option<String> {
 }
 
 /// Percent-encodes everything but RFC 3986 unreserved characters.
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {

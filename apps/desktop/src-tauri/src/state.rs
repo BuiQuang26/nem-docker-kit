@@ -6,24 +6,26 @@ use std::time::Instant;
 use nem_core::{
     ActiveTransport, AuthMethod, ComposeAction, ComposeCheck, ComposeFile, ComposeProject,
     ComposeRun, ComposeSave, ComposeSaved, ConnectionState, ContainerAction, ContainerDetail,
-    ContainerRun, ContainerStats, ContainerSummary, DiskUsage, DockerEvent, EventsPage,
-    EventsQuery, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
-    RunResult, ServerId, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
+    ContainerRun, ContainerStats, ContainerSummary, DirListing, DiskUsage, DockerEvent, EventsPage,
+    EventsQuery, FileContent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
+    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
+    PullResult, RunResult, ServerId, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
     VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
-use nem_docker::{ComposeApi, DockerApi, DockerError};
+use nem_docker::{ComposeApi, DockerApi, DockerError, Upload};
 use nem_remote::{HostKeyPolicy, ProbeReport, RemoteHost};
 use nem_secrets::{KeychainStore, MemorySecretStore, SecretKey, SecretStore, SecretString};
 use nem_ssh::{HostKeyCheck, SshAuth};
 use nem_storage::{KnownHostStore, ProfileStore, SqliteStore};
 use serde::Serialize;
+use tokio::io::AsyncWrite;
 use tokio::sync::RwLock;
 
 use crate::error::CommandError;
 use crate::form::{ServerInput, new_id};
 use crate::terminal::Terminals;
+use crate::transfer::Transfers;
 
 /// What answers Docker calls for a connected server.
 pub enum Backend {
@@ -128,6 +130,45 @@ impl Backend {
         match self {
             Self::Mock(m) => m.container_stats(id).await,
             Self::Remote(r) => r.container_stats(id).await,
+        }
+    }
+
+    pub async fn list_files(&self, id: &str, path: &str) -> Result<DirListing, DockerError> {
+        match self {
+            Self::Mock(m) => m.list_files(id, path).await,
+            Self::Remote(r) => r.list_files(id, path).await,
+        }
+    }
+
+    pub async fn read_file(&self, id: &str, path: &str) -> Result<FileContent, DockerError> {
+        match self {
+            Self::Mock(m) => m.read_file(id, path).await,
+            Self::Remote(r) => r.read_file(id, path).await,
+        }
+    }
+
+    pub async fn download_file(
+        &self,
+        id: &str,
+        path: &str,
+        directory: bool,
+        out: &mut (dyn AsyncWrite + Unpin + Send),
+    ) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.download_file(id, path, directory, out).await,
+            Self::Remote(r) => r.download_file(id, path, directory, out).await,
+        }
+    }
+
+    pub async fn upload_file(
+        &self,
+        id: &str,
+        dir: &str,
+        file: Upload<'_>,
+    ) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.upload_file(id, dir, file).await,
+            Self::Remote(r) => r.upload_file(id, dir, file).await,
         }
     }
 
@@ -387,6 +428,8 @@ pub struct AppState {
     container_counts: RwLock<HashMap<ServerId, u32>>,
     /// Open terminals (SSH and container shells), closed with their server's connection.
     pub terminals: Terminals,
+    /// File copies between this computer and containers.
+    pub transfers: Transfers,
 }
 
 impl AppState {
@@ -444,6 +487,7 @@ impl AppState {
             backends: RwLock::new(backends),
             container_counts: RwLock::new(counts),
             terminals: Terminals::default(),
+            transfers: Transfers::default(),
         }
     }
 

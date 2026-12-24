@@ -610,3 +610,46 @@ export interface ComposeCheck {
   ok: boolean;
   output: string;
 }
+
+export type FileKind = "file" | "dir" | "symlink" | "other";
+
+/** Mirrors `nem_core::FileEntry`. */
+export interface FileEntry {
+  name: string;
+  kind: FileKind;
+  size: number;
+  /** Unix seconds. */
+  mtime: number;
+  /** Permission bits. */
+  mode: number;
+  owner: string;
+  group: string;
+  linkTarget: string | null;
+  /** What a symlink leads to; null when broken or not known. */
+  linkKind: FileKind | null;
+}
+
+export interface DirListing {
+  path: string;
+  /** Directories first, then by name. */
+  entries: FileEntry[];
+  truncated: boolean;
+  /** Read from an archive: the container is stopped or has no shell. */
+  viaArchive: boolean;
+}
+
+export interface FileContent {
+  /** Path of the file itself, after following symlinks. */
+  path: string;
+  size: number;
+  /** null for a binary file. */
+  text: string | null;
+  truncated: boolean;
+}
+
+/** A file on this computer picked to upload; the backend keeps its path. */
+export interface PickedFile {
+  id: string;
+  name: string;
+  size: number;
+}

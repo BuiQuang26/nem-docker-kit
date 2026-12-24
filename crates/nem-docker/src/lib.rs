@@ -10,26 +10,32 @@
 
 pub mod container;
 pub mod exec;
+pub mod files;
 pub mod http;
 pub mod image;
 pub mod mock;
+mod mock_files;
 pub mod network;
 pub mod parse;
 pub mod run;
+mod tar;
 pub mod volume;
 
 pub use exec::{ExecHandle, ExecStream};
+pub use files::Upload;
 pub use http::{Connector, HttpDocker};
 
 use std::future::Future;
 
+use tokio::io::AsyncWrite;
+
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
     ComposeSaved, ContainerAction, ContainerDetail, ContainerRun, ContainerStats, ContainerSummary,
-    DiskUsage, DockerEvent, EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved,
-    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
-    NetworksRemoved, PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary,
-    VolumeUsage, VolumesRemoved,
+    DirListing, DiskUsage, DockerEvent, EventsPage, EventsQuery, FileContent, ImageDetail,
+    ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
+    NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail,
+    VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +46,15 @@ pub enum DockerError {
     Api { status: u16, message: String },
     #[error("unexpected response from Docker: {0}")]
     Parse(#[from] serde_json::Error),
+    /// An upload would replace this file.
+    #[error("{0} already exists")]
+    FileExists(String),
+    /// Uploaded, but the running container does not see it.
+    #[error("{0} was sent but the container does not see it (is it on a tmpfs mount?)")]
+    NotVisible(String),
+    /// Reading or writing the file on this computer failed.
+    #[error("{0}")]
+    Local(String),
 }
 
 /// Errors of the Compose calls, which run the `docker compose` CLI and
@@ -179,6 +194,39 @@ pub trait DockerApi: Send + Sync {
         &self,
         id: &str,
     ) -> impl Future<Output = Result<ContainerStats, DockerError>> + Send;
+
+    /// One directory of a container, running or not.
+    fn list_files(
+        &self,
+        id: &str,
+        path: &str,
+    ) -> impl Future<Output = Result<DirListing, DockerError>> + Send;
+
+    /// The first [`files::MAX_PREVIEW`] bytes of a file, as text.
+    fn read_file(
+        &self,
+        id: &str,
+        path: &str,
+    ) -> impl Future<Output = Result<FileContent, DockerError>> + Send;
+
+    /// Writes a file's content to `out`, or with `directory` a tar archive
+    /// of that directory.
+    fn download_file(
+        &self,
+        id: &str,
+        path: &str,
+        directory: bool,
+        out: &mut (dyn AsyncWrite + Unpin + Send),
+    ) -> impl Future<Output = Result<(), DockerError>> + Send;
+
+    /// Puts one file in the directory `dir`. A new file belongs to root,
+    /// as with `docker cp`; a replaced one keeps its owner and mode.
+    fn upload_file(
+        &self,
+        id: &str,
+        dir: &str,
+        file: Upload<'_>,
+    ) -> impl Future<Output = Result<(), DockerError>> + Send;
 
     /// `GET /images/{name}/json` and `/history`.
     fn inspect_image(

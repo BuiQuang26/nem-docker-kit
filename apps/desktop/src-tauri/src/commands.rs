@@ -3,11 +3,11 @@
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
     ComposeSaved, ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerRun,
-    ContainerStats, DiskUsage, DockerEvent, EventsPage, EventsQuery, ExecTarget, HostStats,
-    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
-    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerId, ServerInfo,
-    ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
-    group_by_compose, is_valid_volume_name,
+    ContainerStats, DirListing, DiskUsage, DockerEvent, EventsPage, EventsQuery, ExecTarget,
+    FileContent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
+    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
+    RunResult, ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary,
+    VolumeUsage, VolumesRemoved, group_by_compose, is_valid_volume_name,
 };
 use nem_docker::DockerError;
 use nem_remote::ProbeReport;
@@ -186,6 +186,36 @@ pub async fn container_stats(
         .backend(&server_id)
         .await?
         .container_stats(&container_id)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn list_container_files(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    container_id: String,
+    path: String,
+) -> Result<DirListing, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .list_files(&container_id, &path)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn read_container_file(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    container_id: String,
+    path: String,
+) -> Result<FileContent, CommandError> {
+    state.profile(&server_id)?;
+    Ok(state
+        .backend(&server_id)
+        .await?
+        .read_file(&container_id, &path)
         .await?)
 }
 

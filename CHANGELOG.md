@@ -16,6 +16,11 @@ While the version is `0.x`, minor releases may contain breaking changes.
   limits, user, working directory and labels. Pulls the image when the server
   lacks it, and can go on in the background. A container that fails to start
   is removed again, so the form can be fixed and retried with the same name.
+- Files tab on the container page: browse folders, preview text files, download
+  a file or a folder (as `.tar`), and upload files. Existing files are only
+  replaced after asking, and keep their mode and owner. Also works on stopped
+  containers and images without a shell, more slowly. Transfers show their
+  progress, can be cancelled, and go on while you use other screens.
 
 ### Removed
 

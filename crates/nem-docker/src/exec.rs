@@ -176,7 +176,7 @@ impl<C: Connector> HttpDocker<C> {
         .map(drop)
     }
 
-    async fn create_exec(
+    pub(crate) async fn create_exec(
         &self,
         container: &str,
         body: &serde_json::Value,

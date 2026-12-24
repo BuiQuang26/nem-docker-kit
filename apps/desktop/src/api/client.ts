@@ -15,10 +15,12 @@ import type {
   ContainerGroup,
   ContainerRun,
   ContainerStats,
+  DirListing,
   DiskUsage,
   DockerEvent,
   EventsPage,
   EventsQuery,
+  FileContent,
   HostStats,
   ImageDetail,
   ImageSummary,
@@ -78,6 +80,10 @@ export const api = {
     call<LogLine[]>("container_logs", { serverId, containerId, query }),
   containerStats: (serverId: ServerId, containerId: string) =>
     call<ContainerStats>("container_stats", { serverId, containerId }),
+  listContainerFiles: (serverId: ServerId, containerId: string, path: string) =>
+    call<DirListing>("list_container_files", { serverId, containerId, path }),
+  readContainerFile: (serverId: ServerId, containerId: string, path: string) =>
+    call<FileContent>("read_container_file", { serverId, containerId, path }),
   inspectImage: (serverId: ServerId, image: string) =>
     call<ImageDetail>("inspect_image", { serverId, image }),
   pullImage: (serverId: ServerId, reference: string) =>

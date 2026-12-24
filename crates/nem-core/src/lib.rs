@@ -8,6 +8,7 @@ pub mod compose;
 pub mod container;
 pub mod detail;
 pub mod exec;
+pub mod files;
 pub mod host;
 pub mod image;
 pub mod network;
@@ -30,6 +31,7 @@ pub use detail::{
     NetworkAttachment, is_valid_container_ref,
 };
 pub use exec::ExecTarget;
+pub use files::{DirListing, FileContent, FileEntry, FileKind, is_valid_file_name, sort_entries};
 pub use host::{
     DiskPart, DiskUsage, DockerEvent, EventsPage, EventsQuery, FsUsage, HostStats, ImageSummary,
 };

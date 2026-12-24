@@ -16,12 +16,14 @@ use std::time::{Duration, Instant};
 
 use nem_core::{
     ActiveTransport, ContainerAction, ContainerDetail, ContainerRun, ContainerStats,
-    ContainerSummary, DiskUsage, DockerEvent, EventsPage, EventsQuery, HostStats, ImageDetail,
-    ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
-    NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerInfo, ServerProfile,
-    TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ContainerSummary, DirListing, DiskUsage, DockerEvent, EventsPage, EventsQuery, FileContent,
+    HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect,
+    NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, RunResult,
+    ServerInfo, ServerProfile, TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary,
+    VolumeUsage, VolumesRemoved,
 };
-use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
+use nem_docker::{Connector, DockerApi, DockerError, HttpDocker, Upload};
+use tokio::io::AsyncWrite;
 use tokio::sync::{Mutex, OnceCell};
 
 use nem_ssh::{HostKeyCheck, SshAuth, SshConfig, SshError, SshSession, SshStream, SshTarget};
@@ -214,6 +216,28 @@ impl DockerApi for RemoteHost {
 
     async fn container_stats(&self, id: &str) -> Result<ContainerStats, DockerError> {
         self.docker.container_stats(id).await
+    }
+
+    async fn list_files(&self, id: &str, path: &str) -> Result<DirListing, DockerError> {
+        self.docker.list_files(id, path).await
+    }
+
+    async fn read_file(&self, id: &str, path: &str) -> Result<FileContent, DockerError> {
+        self.docker.read_file(id, path).await
+    }
+
+    async fn download_file(
+        &self,
+        id: &str,
+        path: &str,
+        directory: bool,
+        out: &mut (dyn AsyncWrite + Unpin + Send),
+    ) -> Result<(), DockerError> {
+        self.docker.download_file(id, path, directory, out).await
+    }
+
+    async fn upload_file(&self, id: &str, dir: &str, file: Upload<'_>) -> Result<(), DockerError> {
+        self.docker.upload_file(id, dir, file).await
     }
 
     async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {

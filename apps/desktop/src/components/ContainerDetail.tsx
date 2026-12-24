@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import type { CommandError, ContainerDetail, ServerId } from "../api/types";
 import { formatBytes, formatPort, formatRelative } from "../lib/format";
 import { onTabListKeyDown } from "../lib/tablist";
+import { FilesTab, type FilesPlace } from "./ContainerFiles";
 import { ActionMenu, type Verb, useContainerActions } from "./ContainerActions";
 import { LineChart, type StatPoint, useStatFormat, useStatsHistory } from "./ContainerStats";
 import { Icon } from "./Icon";
@@ -14,7 +15,6 @@ import { ContainerStateBadge } from "./Status";
 
 const TABS = ["logs", "stats", "inspect", "env", "mounts", "files"] as const;
 type DetailTab = (typeof TABS)[number];
-const SOON: DetailTab[] = ["files"];
 
 interface Props {
   serverId: ServerId;
@@ -51,6 +51,7 @@ export function ContainerDetailView({
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
   const [tab, setTab] = useState<DetailTab>("logs");
+  const [files, setFiles] = useState<FilesPlace | null>(null);
   // Removing the container from its own page goes back to the list.
   const actions = useContainerActions(serverId, production, (verb, failed) => {
     if (verb === "remove" && failed.length === 0) onBack();
@@ -211,7 +212,6 @@ export function ContainerDetailView({
             onClick={() => setTab(x)}
           >
             {t(`detail.tabs.${x}`)}
-            {SOON.includes(x) && <span className="soon">{t("comingSoon.badge")}</span>}
           </button>
         ))}
       </div>
@@ -230,11 +230,14 @@ export function ContainerDetailView({
         {tab === "inspect" && <InspectTab detail={d} />}
         {tab === "env" && <EnvTab env={d.env} />}
         {tab === "mounts" && <MountsTab detail={d} onOpenVolume={onOpenVolume} onOpenNetwork={onOpenNetwork} />}
-        {SOON.includes(tab) && (
-          <div className="empty">
-            <h2>{t("comingSoon.title")}</h2>
-            <p>{t("comingSoon.body", { screen: t(`detail.tabs.${tab}`) })}</p>
-          </div>
+        {tab === "files" && (
+          <FilesTab
+            at={{ serverId, containerId: d.id, containerName: d.name }}
+            running={running}
+            production={production}
+            place={files ?? { dir: d.workingDir || "/", file: null }}
+            onPlace={setFiles}
+          />
         )}
       </div>
       {actions.dialog}

@@ -8,18 +8,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use nem_core::{
     BACKUP_DIR, ComposeAction, ComposeCheck, ComposeFile, ComposeFileKind, ComposeProject,
     ComposeRef, ComposeRun, ComposeSave, ComposeSaved, ContainerAction, ContainerDetail,
-    ContainerNetwork, ContainerRun, ContainerState, ContainerStats, ContainerSummary, DiskPart,
-    DiskUsage, DockerEvent, EventsPage, EventsQuery, FsUsage, HostStats, ImageDetail, ImageLayer,
-    ImageSummary, ImagesRemoved, IpamPool, LogLine, LogStream, LogsQuery, NetworkAttachment,
-    NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint, NetworkFields, NetworkSummary,
-    NetworksRemoved, PortMapping, PullResult, RunMountKind, RunResult, ServerInfo, StatsSnapshot,
-    VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ContainerNetwork, ContainerRun, ContainerState, ContainerStats, ContainerSummary, DirListing,
+    DiskPart, DiskUsage, DockerEvent, EventsPage, EventsQuery, FileContent, FsUsage, HostStats,
+    ImageDetail, ImageLayer, ImageSummary, ImagesRemoved, IpamPool, LogLine, LogStream, LogsQuery,
+    NetworkAttachment, NetworkConnect, NetworkCreate, NetworkDetail, NetworkEndpoint,
+    NetworkFields, NetworkSummary, NetworksRemoved, PortMapping, PullResult, RunMountKind,
+    RunResult, ServerInfo, StatsSnapshot, VolumeCreate, VolumeDetail, VolumeMount, VolumeSummary,
+    VolumeUsage, VolumesRemoved,
 };
 
+use tokio::io::AsyncWrite;
+
+use crate::mock_files::MockFiles;
 use crate::{
     ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, LISTED_EVENTS,
-    MAX_EVENT_WINDOW_SECS, MAX_EVENTS, MAX_LOG_LINES, check_compose_target, check_container_ref,
-    check_image_ref, check_network_ref, check_run_spec, check_volume_name, is_noisy_event,
+    MAX_EVENT_WINDOW_SECS, MAX_EVENTS, MAX_LOG_LINES, Upload, check_compose_target,
+    check_container_ref, check_image_ref, check_network_ref, check_run_spec, check_volume_name,
+    is_noisy_event,
 };
 
 const MB: u64 = 1024 * 1024;
@@ -38,6 +43,7 @@ pub struct MockDocker {
     compose: Arc<Mutex<MockCompose>>,
     /// How the containers `run_container` made were asked for, by id.
     runs: Arc<Mutex<BTreeMap<String, ContainerRun>>>,
+    files: MockFiles,
     disk: DiskUsage,
     events: Arc<Mutex<Vec<DockerEvent>>>,
     host: HostStats,
@@ -66,6 +72,7 @@ impl MockDocker {
             networks: Arc::new(Mutex::new(MockNetwork::predefined())),
             compose: Arc::new(Mutex::new(MockCompose::default())),
             runs: Arc::new(Mutex::new(BTreeMap::new())),
+            files: MockFiles::default(),
             disk: DiskUsage::default(),
             events: Arc::new(Mutex::new(Vec::new())),
         }
@@ -1470,6 +1477,30 @@ impl DockerApi for MockDocker {
             blk_write: ms * 12,
             pids: Some(12),
         })
+    }
+
+    async fn list_files(&self, id: &str, path: &str) -> Result<DirListing, DockerError> {
+        let c = self.find(id)?;
+        self.files.list(&c.id, path, !c.state.is_running())
+    }
+
+    async fn read_file(&self, id: &str, path: &str) -> Result<FileContent, DockerError> {
+        self.files.read(&self.find(id)?.id, path)
+    }
+
+    async fn download_file(
+        &self,
+        id: &str,
+        path: &str,
+        directory: bool,
+        out: &mut (dyn AsyncWrite + Unpin + Send),
+    ) -> Result<(), DockerError> {
+        let id = self.find(id)?.id;
+        self.files.download(&id, path, directory, out).await
+    }
+
+    async fn upload_file(&self, id: &str, dir: &str, file: Upload<'_>) -> Result<(), DockerError> {
+        self.files.upload(&self.find(id)?.id, dir, file).await
     }
 
     async fn inspect_image(&self, reference: &str) -> Result<ImageDetail, DockerError> {

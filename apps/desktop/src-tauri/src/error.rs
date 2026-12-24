@@ -81,6 +81,9 @@ impl From<nem_docker::DockerError> for CommandError {
                 status: 403,
                 message,
             } => Self::new("dockerForbidden", message.clone()),
+            D::FileExists(_) => Self::new("fileExists", e.to_string()),
+            D::NotVisible(_) => Self::new("fileNotVisible", e.to_string()),
+            D::Local(_) => Self::new("localFile", e.to_string()),
             _ => Self::new("docker", e.to_string()),
         }
     }
