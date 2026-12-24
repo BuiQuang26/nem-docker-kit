@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ContainerGroup, ContainerSummary, ServerId } from "../api/types";
-import { formatBytes, formatPercent, formatPort, formatRelative } from "../lib/format";
+import { formatPort, formatRelative } from "../lib/format";
 import { ActionMenu, type Verb, useContainerActions } from "./ContainerActions";
 import { Icon } from "./Icon";
 import { ContainerStateBadge } from "./Status";
@@ -39,8 +39,6 @@ function matchesQuery(c: ContainerSummary, q: string) {
     .toLowerCase();
   return hay.includes(q.toLowerCase());
 }
-
-const HOT_CPU = 30;
 
 const BULK: Verb[] = ["start", "stop", "restart", "remove"];
 
@@ -261,8 +259,6 @@ function Group({
               <th scope="col" style={{ width: "108px" }}>{t("containers.cols.status")}</th>
               <th scope="col">{t("containers.cols.image")}</th>
               <th scope="col" style={{ width: "86px" }}>{t("containers.cols.ports")}</th>
-              <th scope="col" style={{ width: "62px" }}>{t("containers.cols.cpu")}</th>
-              <th scope="col" style={{ width: "74px" }}>{t("containers.cols.ram")}</th>
               <th scope="col" style={{ width: "92px" }}>{t("containers.cols.created")}</th>
               <th scope="col" style={{ width: "40px" }}>
                 <span className="sr-only">{t("containers.cols.actions")}</span>
@@ -297,12 +293,6 @@ function Group({
                 </td>
                 <td className="mono" title={c.ports.length ? c.ports.map(formatPort).join(", ") : undefined}>
                   {c.ports.length ? c.ports.map(formatPort).join(", ") : <span className="faint">—</span>}
-                </td>
-                <td className={`num${c.stats && c.stats.cpuPercent >= HOT_CPU ? " hot" : ""}`}>
-                  {c.stats ? formatPercent(c.stats.cpuPercent, lang) : <span className="faint">—</span>}
-                </td>
-                <td className="num">
-                  {c.stats ? formatBytes(c.stats.memUsedBytes, lang) : <span className="faint">—</span>}
                 </td>
                 <td className="muted">{formatRelative(c.created, lang)}</td>
                 <td>

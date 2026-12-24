@@ -731,9 +731,6 @@ select {
 .t .num {
   font-variant-numeric: tabular-nums;
 }
-.t .hot {
-  color: var(--warn-text);
-}
 
 /* ---------- empty / placeholder states ---------- */
 

@@ -114,8 +114,6 @@
       "status": "Status",
       "image": "Image",
       "ports": "Ports",
-      "cpu": "CPU",
-      "ram": "RAM",
       "created": "Created",
       "actions": "Actions"
     },

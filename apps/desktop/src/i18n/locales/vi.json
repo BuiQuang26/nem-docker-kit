@@ -114,8 +114,6 @@
       "status": "Trạng thái",
       "image": "Image",
       "ports": "Port",
-      "cpu": "CPU",
-      "ram": "RAM",
       "created": "Tạo",
       "actions": "Thao tác"
     },
