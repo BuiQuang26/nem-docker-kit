@@ -508,6 +508,57 @@ export interface NetworksRemoved {
   deleted: string[];
 }
 
+export type RestartPolicy = "no" | "always" | "unless-stopped" | "on-failure";
+
+export interface PortPublish {
+  /** null: every address of the host. */
+  hostIp: string | null;
+  /** null: the daemon picks a free port. */
+  hostPort: number | null;
+  containerPort: number;
+  protocol: "tcp" | "udp" | "sctp";
+}
+
+export interface RunMount {
+  kind: "volume" | "bind";
+  /** Volume name or host path. */
+  source: string;
+  target: string;
+  readOnly: boolean;
+}
+
+/** `docker run` settings. */
+export interface ContainerRun {
+  image: string;
+  name: string | null;
+  /** Empty: the image's own. */
+  entrypoint: string[];
+  command: string[];
+  /** `KEY=value`; may hold secrets. */
+  env: string[];
+  ports: PortPublish[];
+  mounts: RunMount[];
+  /** null: bridge. */
+  network: string | null;
+  restart: RestartPolicy;
+  /** Bytes. */
+  memory: number | null;
+  cpus: number | null;
+  user: string | null;
+  workingDir: string | null;
+  labels: Record<string, string>;
+  interactive: boolean;
+  autoRemove: boolean;
+  /** Pull even when the host has the image. */
+  pull: boolean;
+}
+
+export interface RunResult {
+  id: string;
+  name: string;
+  warnings: string[];
+}
+
 /** A Compose project as commands address it. */
 export interface ComposeProject {
   name: string;

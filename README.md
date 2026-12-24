@@ -47,6 +47,7 @@ Managing Docker hosts in production or homelabs usually forces a trade-off betwe
 - **Volumes**: list, create, inspect mountpoints and attached containers, remove, and prune unused volumes.
 - **Networks**: list, create (driver, subnet, gateway), connect/disconnect containers, inspect, remove, and prune unused networks.
 - **Events**: follow real-time Docker daemon events or inspect recent time windows with resource/action filters and a detailed event inspector.
+- **Run a container**: a `docker run` form with ports, volumes and folders, environment variables, network, restart policy, command and resource limits. It pulls a missing image first, suggests the ports and volumes the image declares, warns about ports already in use, and can work in the background.
 - **Container terminal**: open a shell in a running container (`docker exec`) from its page, its row menu, or the Command Palette, with an optional shell and user. It goes through the Docker Engine API, so the server needs no extra tools, and shares the terminal panel with SSH shells.
 - **SSH terminal**: multi-tab interactive `xterm-256color` shells (up to 4 per server) docked under the current view (`Ctrl+\`` or Command Palette), reusing the app's SSH connection with search, maximize, font zoom, and background persistence while you browse other servers and screens.
 
@@ -217,7 +218,7 @@ Planned features (some appear as *Coming soon* placeholders in the UI):
 
 - [x] Interactive SSH terminal
 - [x] Container terminal (`docker exec`)
-- [ ] Run Container wizard
+- [x] Run Container wizard
 - [ ] SSH port forwarding manager
 - [ ] Operation / activity audit log
 - [ ] Application settings & preferences

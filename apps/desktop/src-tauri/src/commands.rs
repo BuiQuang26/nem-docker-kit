@@ -2,10 +2,10 @@
 
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
-    ComposeSaved, ConnectionState, ContainerAction, ContainerDetail, ContainerGroup,
+    ComposeSaved, ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerRun,
     ContainerStats, DiskUsage, DockerEvent, EventsPage, EventsQuery, ExecTarget, HostStats,
     ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
-    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerId, ServerInfo,
+    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerId, ServerInfo,
     ServerProfile, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
     group_by_compose, is_valid_volume_name,
 };
@@ -118,6 +118,15 @@ pub async fn container_action(
     action: ContainerAction,
 ) -> Result<(), CommandError> {
     container_action_impl(&state, &server_id, &container_id, action).await
+}
+
+#[tauri::command]
+pub async fn run_container(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    spec: ContainerRun,
+) -> Result<RunResult, CommandError> {
+    run_container_impl(&state, &server_id, spec).await
 }
 
 #[tauri::command]
@@ -948,6 +957,35 @@ async fn connect_network_impl(
         .await?)
 }
 
+/// Trims the form and drops empty fields, then checks what is left.
+/// Variables keep their values as typed: spaces may matter there.
+fn clean_run_spec(spec: ContainerRun) -> Result<ContainerRun, CommandError> {
+    let spec = ContainerRun {
+        image: spec.image.trim().to_owned(),
+        name: trimmed(spec.name),
+        network: trimmed(spec.network),
+        user: trimmed(spec.user),
+        working_dir: trimmed(spec.working_dir),
+        labels: clean_map(spec.labels, "labels")?,
+        ..spec
+    };
+    spec.validate()
+        .map_err(|(field, message)| CommandError::invalid(field, message))?;
+    Ok(spec)
+}
+
+async fn run_container_impl(
+    state: &AppState,
+    id: &ServerId,
+    spec: ContainerRun,
+) -> Result<RunResult, CommandError> {
+    state.profile(id)?;
+    let spec = clean_run_spec(spec)?;
+    // Not the whole spec: variables and commands may hold secrets.
+    tracing::info!(server = %id, image = spec.image, name = ?spec.name, "run container");
+    Ok(state.backend(id).await?.run_container(&spec).await?)
+}
+
 async fn disk_usage_impl(state: &AppState, id: &ServerId) -> Result<DiskUsage, CommandError> {
     state.profile(id)?;
     Ok(state.backend(id).await?.disk_usage().await?)
@@ -1150,6 +1188,33 @@ mod tests {
         assert_eq!(after.len(), images.len() + 1 - 5);
         let overview = server_overview_impl(&state, &id).await.unwrap();
         assert_eq!(overview.info.unwrap().images as usize, after.len());
+    }
+
+    #[tokio::test]
+    async fn run_command_on_a_demo_server() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        let spec = ContainerRun {
+            image: " httpd:2.4 ".into(),
+            name: Some("  ".into()),
+            env: vec!["A= x ".into()],
+            ..Default::default()
+        };
+        // Not on the host yet: pulled first.
+        let made = run_container_impl(&state, &id, spec.clone()).await.unwrap();
+        assert!(!made.name.is_empty());
+        let images = list_images_impl(&state, &id).await.unwrap();
+        assert!(images.iter().any(|i| i.tags == ["httpd:2.4"]));
+        let c = state.backend(&id).await.unwrap();
+        let c = c.inspect_container(&made.id).await.unwrap();
+        assert_eq!(c.env, ["A= x "], "values stay as typed");
+
+        let bad = ContainerRun {
+            env: vec!["no-equals".into()],
+            ..spec
+        };
+        let err = run_container_impl(&state, &id, bad).await.unwrap_err();
+        assert_eq!((err.code, err.field), ("invalid", Some("env")));
     }
 
     #[tokio::test]
@@ -1779,6 +1844,128 @@ mod tests {
         assert_eq!(err.code, "dockerNotFound");
     }
 
+    /// `docker run` over HTTP-over-SSH against the test host, with the
+    /// failures the dialog has to explain. Cleans up what it makes.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn run_calls_against_local_test_server() {
+        use nem_core::{ContainerState, PortPublish, RestartPolicy, RunMount, RunMountKind};
+
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+        let backend = state.backend(&id).await.unwrap();
+        for old in ["nem-run-test", "nem-run-clash"] {
+            let _ = backend.remove_container(old, true, true).await;
+        }
+        let _ = backend.remove_volume("nem-run-data").await;
+        let _ = backend.remove_network("nem-run-net").await;
+        let net = NetworkCreate {
+            name: "nem-run-net".into(),
+            ..Default::default()
+        };
+        backend.create_network(&net).await.unwrap();
+
+        let spec = ContainerRun {
+            image: "alpine:3".into(),
+            name: Some(" nem-run-test ".into()),
+            command: vec!["sleep".into(), "300".into()],
+            env: vec!["GREETING= hi there".into()],
+            ports: vec![PortPublish {
+                host_ip: Some("127.0.0.1".into()),
+                host_port: Some(18099),
+                container_port: 80,
+                protocol: "tcp".into(),
+            }],
+            mounts: vec![RunMount {
+                kind: RunMountKind::Volume,
+                source: "nem-run-data".into(),
+                target: "/data".into(),
+                read_only: true,
+            }],
+            network: Some("nem-run-net".into()),
+            restart: RestartPolicy::UnlessStopped,
+            memory: Some(64 << 20),
+            cpus: Some(0.5),
+            user: Some("nobody".into()),
+            working_dir: Some("/tmp".into()),
+            labels: [("team".to_owned(), "web".to_owned())].into(),
+            ..Default::default()
+        };
+        let made = run_container_impl(&state, &id, spec.clone()).await.unwrap();
+        assert_eq!(made.name, "nem-run-test");
+        let c = backend.inspect_container(&made.id).await.unwrap();
+        assert_eq!(c.state, ContainerState::Running);
+        assert!(c.env.iter().any(|e| e == "GREETING= hi there"));
+        assert_eq!(c.ports[0].public_port, Some(18099));
+        assert_eq!(c.ports[0].ip.as_deref(), Some("127.0.0.1"));
+        assert_eq!(c.mounts[0].name.as_deref(), Some("nem-run-data"));
+        assert!(c.mounts[0].read_only);
+        assert_eq!(c.networks[0].name, "nem-run-net");
+        assert_eq!(c.restart_policy, "unless-stopped");
+        assert_eq!((c.memory_limit, c.cpu_limit), (Some(64 << 20), Some(0.5)));
+        assert_eq!(c.user.as_deref(), Some("nobody"));
+        assert_eq!(c.labels["team"], "web");
+
+        let err = run_container_impl(&state, &id, spec.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "dockerConflict", "{}", err.message);
+
+        // Fails at the start, after the create: nothing may stay behind.
+        let clash = ContainerRun {
+            name: Some("nem-run-clash".into()),
+            ..spec
+        };
+        let missing_command = ContainerRun {
+            ports: Vec::new(),
+            command: vec!["no-such-program".into()],
+            ..clash.clone()
+        };
+        for (bad, says) in [(clash, "18099"), (missing_command, "no-such-program")] {
+            let err = run_container_impl(&state, &id, bad).await.unwrap_err();
+            assert!(err.message.contains(says), "{}", err.message);
+            let left = backend.inspect_container("nem-run-clash").await;
+            assert!(matches!(left, Err(DockerError::Api { status: 404, .. })));
+        }
+
+        // A host path that is not there is an error, not a new directory.
+        let bind = ContainerRun {
+            image: "alpine:3".into(),
+            mounts: vec![RunMount {
+                kind: RunMountKind::Bind,
+                source: "/srv/no-such-dir".into(),
+                target: "/data".into(),
+                read_only: false,
+            }],
+            ..Default::default()
+        };
+        let err = run_container_impl(&state, &id, bind).await.unwrap_err();
+        assert!(err.message.contains("does not exist"), "{}", err.message);
+
+        // No name given, gone as soon as it ends. An image given by id is
+        // never pulled, even when asked to.
+        let short = ContainerRun {
+            image: c.image_id.clone(),
+            pull: true,
+            command: vec!["true".into()],
+            auto_remove: true,
+            ..Default::default()
+        };
+        let made = run_container_impl(&state, &id, short).await.unwrap();
+        assert!(made.name.contains('_'), "docker's own name: {}", made.name);
+
+        backend
+            .remove_container("nem-run-test", true, false)
+            .await
+            .unwrap();
+        backend.remove_volume("nem-run-data").await.unwrap();
+        backend.remove_network("nem-run-net").await.unwrap();
+    }
+
     /// Image calls over HTTP-over-SSH against the test host: inspect,
     /// pull (needs the test host to reach Docker Hub), remove, prune of
     /// dangling images only, so the seeded images stay.
@@ -1802,6 +1989,16 @@ mod tests {
         assert_eq!(d.id, used.id);
         assert!(!d.history.is_empty() && d.layer_count > 0);
         assert!(d.platform.starts_with("linux/"));
+
+        // Running an image the host lacks pulls it first.
+        let _ = remove_image_impl(&state, &id, "hello-world:linux", false).await;
+        let spec = ContainerRun {
+            image: "hello-world:linux".into(),
+            auto_remove: true,
+            ..Default::default()
+        };
+        run_container_impl(&state, &id, spec).await.unwrap();
+        let _ = remove_image_impl(&state, &id, "hello-world:linux", true).await;
 
         let pulled = pull_image_impl(&state, &id, "busybox:1.36").await.unwrap();
         assert!(pulled.status.starts_with("Status:"), "{pulled:?}");

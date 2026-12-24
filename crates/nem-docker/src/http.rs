@@ -13,19 +13,20 @@ use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use nem_core::{
-    ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage, DockerEvent,
-    EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
-    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
-    ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ContainerAction, ContainerDetail, ContainerRun, ContainerStats, ContainerSummary, DiskUsage,
+    DockerEvent, EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
+    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
+    PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage,
+    VolumesRemoved,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
 use crate::{
     ALLOWED_EVENT_KINDS, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENT_WINDOW_SECS, MAX_EVENTS,
-    MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, STOP_TIMEOUT_SECS, check_container_ref,
-    check_image_ref, check_network_ref, check_volume_name, container, image, is_noisy_event,
-    network, parse, volume,
+    MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, RUN_TIMEOUT_SECS, STOP_TIMEOUT_SECS,
+    check_container_ref, check_image_ref, check_network_ref, check_run_spec, check_volume_name,
+    container, image, is_noisy_event, network, parse, run, volume,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -438,6 +439,53 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
             lines.retain(|l| l.ts.as_ref().is_none_or(|ts| ts > after));
         }
         Ok(lines)
+    }
+
+    async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+        check_run_spec(spec)?;
+        if spec.pull && !spec.image_is_id() {
+            self.pull_image(&spec.image).await?;
+        }
+        let path = match &spec.name {
+            Some(n) => format!("/containers/create?name={}", percent_encode(n)),
+            None => "/containers/create".to_owned(),
+        };
+        let path = self.versioned(&path).await?;
+        let body = Bytes::from(run::create_body(spec).to_string());
+        let wait = Duration::from_secs(RUN_TIMEOUT_SECS);
+        let create = || self.request_alone(Method::POST, &path, body.clone(), wait);
+        let answer = match create().await {
+            Err(e) if run::is_missing_image(&e) && !spec.image_is_id() => {
+                self.pull_image(&spec.image).await?;
+                create().await?
+            }
+            other => other?,
+        };
+        let (id, warnings) = run::created_from_json(&answer)?;
+
+        // Asked before the start: a short `--rm` container may be gone after.
+        let name = match &spec.name {
+            Some(n) => n.clone(),
+            None => match self.inspect_container(&id).await {
+                Ok(d) => d.name,
+                Err(_) => id.chars().take(12).collect(),
+            },
+        };
+        let start = self.versioned(&format!("/containers/{id}/start")).await?;
+        if let Err(e) = self
+            .request_alone(Method::POST, &start, Bytes::new(), wait)
+            .await
+        {
+            // Only when the daemon said no: after a broken connection the
+            // container may well be running.
+            if matches!(e, DockerError::Api { .. })
+                && let Err(left) = self.remove_container(&id, false, true).await
+            {
+                tracing::warn!(container = %id, "could not remove the failed container: {left}");
+            }
+            return Err(e);
+        }
+        Ok(RunResult { id, name, warnings })
     }
 
     async fn container_stats(&self, id: &str) -> Result<ContainerStats, DockerError> {

@@ -42,9 +42,11 @@ interface Props {
   production: boolean;
   containers: ContainerSummary[] | undefined;
   onOpen: (imageId: string) => void;
+  /** Opens the Run container form for this image. */
+  onRun: (ref: string) => void;
 }
 
-export function ImagesView({ serverId, production, containers, onOpen }: Props) {
+export function ImagesView({ serverId, production, containers, onOpen, onRun }: Props) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? "vi";
   const [query, setQuery] = useState("");
@@ -299,6 +301,7 @@ export function ImagesView({ serverId, production, containers, onOpen }: Props) 
                               disabled={busy}
                               items={[
                                 { label: t("actions.details"), onClick: () => onOpen(r.image.id) },
+                                { label: t("server.run"), onClick: () => onRun(r.ref) },
                                 ...(r.tag != null
                                   ? [{ label: t("images.repull"), onClick: () => actions.repull(r.ref) }]
                                   : []),

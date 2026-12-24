@@ -16,6 +16,7 @@ import type {
   ContainerAction,
   ContainerDetail,
   ContainerGroup,
+  ContainerRun,
   ContainerStats,
   ContainerState,
   ContainerSummary,
@@ -38,6 +39,7 @@ import type {
   ServerInfo,
   ProbeReport,
   PullResult,
+  RunResult,
   ServerInput,
   ServerListItem,
   ServerProfile,
@@ -1088,6 +1090,47 @@ function pruneNetworks(id: string): NetworksRemoved {
   return { deleted };
 }
 
+/** How the containers made here were asked for, by id. */
+const runSpecs = new Map<string, ContainerRun>();
+
+async function runContainer(id: string, spec: ContainerRun): Promise<RunResult> {
+  const host = hosts[id];
+  const known = () => storeOf(id).find((i) => i.id === spec.image || i.tags.includes(withDefaultTag(spec.image)));
+  if (!spec.image.startsWith("sha256:") && (spec.pull || !known())) await pullImage(id, spec.image);
+  const hex = fakeHex(`run-${Date.now()}`);
+  const name = spec.name ?? `sample_${hex.slice(0, 6)}`;
+  if (host.containers.some((x) => x.name === name))
+    throw fail("dockerConflict", `Conflict. The container name "/${name}" is already in use`);
+  const net = findNetwork(id, spec.network ?? "bridge");
+  const ports = (net.network.driver === "host" ? [] : spec.ports).map((p, i) => ({
+    ip: p.hostIp ?? "0.0.0.0",
+    privatePort: p.containerPort,
+    publicPort: p.hostPort ?? 32768 + i,
+    protocol: p.protocol as string,
+  }));
+  for (const p of ports) {
+    const taken = host.containers.some(
+      (x) => ACTIVE.has(x.state) && x.ports.some((o) => o.publicPort === p.publicPort && o.protocol === p.protocol),
+    );
+    if (taken) throw fail("docker", `Bind for ${p.ip}:${p.publicPort} failed: port is already allocated`);
+  }
+  const vols = spec.mounts.filter((m) => m.kind === "volume");
+  for (const m of vols) createVolume(id, { name: m.source, driver: null, labels: {}, driverOpts: {} });
+  const ct = c(name, spec.image, "running", "Up 1 second", 0, [], null, [0.5, 32, (spec.memory ?? GB) / MB]);
+  ct.id = hex;
+  ct.imageId = known()!.id;
+  ct.ports = ports;
+  ct.volumes = vols.map((m) => ({ name: m.source, destination: m.target, readOnly: m.readOnly }));
+  joinNetwork(id, ct, net);
+  host.containers.push(ct);
+  runSpecs.set(ct.id, spec);
+  host.info.containersTotal = host.containers.length;
+  host.info.containersRunning = host.containers.filter((x) => x.state === "running").length;
+  for (const action of ["create", "start"])
+    recordMockEvent(id, "container", action, name, { actorId: ct.id, attributes: { image: spec.image } });
+  return { id: ct.id, name, warnings: [] };
+}
+
 function volumeUsageOf(id: string): VolumeUsage[] {
   return volumeStoreOf(id).map((v) => ({
     name: v.volume.name,
@@ -1584,6 +1627,11 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           return pruneNetworks(p.id) as T;
       }
     }
+    case "run_container":
+      if (!p) throw fail("serverNotFound", `server ${id} not found`);
+      if (!hosts[p.id] || connections[p.id]?.state !== "connected")
+        throw fail("notConnected", `server ${id} is not connected`);
+      return (await runContainer(p.id, args!.spec as ContainerRun)) as T;
     case "list_compose_files":
     case "check_compose_file":
     case "save_compose_file":
@@ -1787,7 +1835,7 @@ function inspectOf(t: ContainerSummary, nets: MockNetwork[]): ContainerDetail {
     image: t.image,
     imageId: `sha256:${t.id.split("").reverse().join("")}`,
     state: t.state,
-    startedAt: t.created + 5,
+    startedAt: Math.min(t.created + 5, now()),
     finishedAt: running ? null : now() - 3600,
     exitCode: t.exitCode,
     oomKilled: false,
@@ -1833,6 +1881,27 @@ function inspectOf(t: ContainerSummary, nets: MockNetwork[]): ContainerDetail {
     memoryLimit: t.stats?.memLimitBytes ?? null,
     cpuLimit: 2,
   };
+  const spec = runSpecs.get(t.id);
+  if (spec) {
+    Object.assign(detail, {
+      health: null,
+      restartPolicy: spec.restart,
+      command: [...spec.entrypoint, ...spec.command].join(" "),
+      workingDir: spec.workingDir,
+      user: spec.user,
+      tty: spec.interactive,
+      env: spec.env,
+      labels: spec.labels,
+      mounts: [
+        ...detail.mounts.filter((m) => m.kind === "volume"),
+        ...spec.mounts
+          .filter((m) => m.kind === "bind")
+          .map((m) => ({ kind: "bind", name: null, source: m.source, destination: m.target, readOnly: m.readOnly })),
+      ],
+      memoryLimit: spec.memory,
+      cpuLimit: spec.cpus,
+    } satisfies Partial<ContainerDetail>);
+  }
   return { ...detail, raw: JSON.stringify({ Id: t.id, Name: `/${t.name}`, Note: "sample data", ...detail }, null, 2) };
 }
 

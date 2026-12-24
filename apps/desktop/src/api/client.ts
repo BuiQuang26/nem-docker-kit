@@ -13,6 +13,7 @@ import type {
   ContainerAction,
   ContainerDetail,
   ContainerGroup,
+  ContainerRun,
   ContainerStats,
   DiskUsage,
   DockerEvent,
@@ -31,6 +32,7 @@ import type {
   NetworksRemoved,
   ProbeReport,
   PullResult,
+  RunResult,
   SecretStatus,
   ServerId,
   ServerInput,
@@ -68,6 +70,8 @@ export const api = {
     call<void>("container_action", { serverId, containerId, action }),
   removeContainer: (serverId: ServerId, containerId: string, force: boolean, volumes: boolean) =>
     call<void>("remove_container", { serverId, containerId, force, volumes }),
+  runContainer: (serverId: ServerId, spec: ContainerRun) =>
+    call<RunResult>("run_container", { serverId, spec }),
   inspectContainer: (serverId: ServerId, containerId: string) =>
     call<ContainerDetail>("inspect_container", { serverId, containerId }),
   containerLogs: (serverId: ServerId, containerId: string, query: LogsQuery) =>

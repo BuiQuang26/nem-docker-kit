@@ -15,6 +15,7 @@ pub mod image;
 pub mod mock;
 pub mod network;
 pub mod parse;
+pub mod run;
 pub mod volume;
 
 pub use exec::{ExecHandle, ExecStream};
@@ -24,10 +25,11 @@ use std::future::Future;
 
 use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
-    ComposeSaved, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
-    DockerEvent, EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
-    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
-    PullResult, ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ComposeSaved, ContainerAction, ContainerDetail, ContainerRun, ContainerStats, ContainerSummary,
+    DiskUsage, DockerEvent, EventsPage, EventsQuery, ImageDetail, ImageSummary, ImagesRemoved,
+    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
+    NetworksRemoved, PullResult, RunResult, ServerInfo, VolumeCreate, VolumeDetail, VolumeSummary,
+    VolumeUsage, VolumesRemoved,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -150,6 +152,14 @@ pub trait DockerApi: Send + Sync {
         force: bool,
         volumes: bool,
     ) -> impl Future<Output = Result<(), DockerError>> + Send;
+
+    /// `docker run -d`: pulls the image when the host lacks it, creates the
+    /// container and starts it. A container that cannot start (port taken,
+    /// bad command) is removed again, so the same name can be retried.
+    fn run_container(
+        &self,
+        spec: &ContainerRun,
+    ) -> impl Future<Output = Result<RunResult, DockerError>> + Send;
 
     /// `GET /containers/{id}/json`.
     fn inspect_container(
@@ -281,6 +291,10 @@ pub const STOP_TIMEOUT_SECS: u32 = 10;
 /// Longest a pull may take (big images over a slow link).
 pub const PULL_TIMEOUT_SECS: u64 = 30 * 60;
 
+/// Longest creating or starting a container may take: the daemon copies the
+/// image's files into new volumes first.
+pub const RUN_TIMEOUT_SECS: u64 = 2 * 60;
+
 /// Longest a prune may take (the daemon deletes layers one by one).
 pub const PRUNE_TIMEOUT_SECS: u64 = 10 * 60;
 
@@ -318,6 +332,14 @@ pub fn check_network_ref(network: &str) -> Result<(), DockerError> {
             message: format!("invalid network name {network:?}"),
         })
     }
+}
+
+/// Refuses a spec with a value the daemon would misread or reject.
+pub fn check_run_spec(spec: &ContainerRun) -> Result<(), DockerError> {
+    spec.validate().map_err(|(_, message)| DockerError::Api {
+        status: 400,
+        message,
+    })
 }
 
 /// Refuses ids that would change the API path (`..`, `?`, `/`).

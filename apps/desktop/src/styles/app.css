@@ -2196,6 +2196,46 @@ select {
   border-color: var(--danger);
 }
 
+/* ----- run container ----- */
+fieldset.run-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.run-form .ipam p {
+  margin: 0;
+}
+.run-row {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+}
+.run-port {
+  grid-template-columns: minmax(0, 1.4fr) auto minmax(0, 1fr) 92px 32px;
+}
+.run-mount {
+  grid-template-columns: 122px minmax(0, 1fr) auto minmax(0, 1fr) auto 32px;
+}
+.run-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dialog-body .form-error {
+  scroll-margin-bottom: 20px;
+}
+.run-banners {
+  margin-top: 12px;
+}
+.run-banners .run-dismiss {
+  margin-left: 0;
+}
+
 /* ----- networks ----- */
 fieldset.ipam {
   display: flex;

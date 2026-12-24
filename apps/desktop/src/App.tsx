@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -25,6 +25,7 @@ import { NetworkDetailView } from "./components/NetworkDetail";
 import { NetworksView } from "./components/NetworksView";
 import { OverviewView } from "./components/OverviewView";
 import { ResourceTabs, type Tab } from "./components/ResourceTabs";
+import { RUN_KEY, RunContainer } from "./components/RunContainer";
 import { ServerDialog } from "./components/ServerDialog";
 import { ServerHeader } from "./components/ServerHeader";
 import { Sidebar } from "./components/Sidebar";
@@ -97,6 +98,14 @@ export function App() {
   const [dialog, setDialog] = useState<DialogState>(null);
   /** Container whose shell and user are being chosen. */
   const [execDialog, setExecDialog] = useState<{ id: string; name: string } | null>(null);
+  /** The Run container form; `hidden` while it works in the background. */
+  const [runForm, setRunForm] = useState<{
+    key: number;
+    server: ServerProfile;
+    image: string;
+    hidden: boolean;
+  } | null>(null);
+  const running = useIsMutating({ mutationKey: [RUN_KEY] }) > 0;
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Servers with terminals (SSH or container shells), in opening order, and whether the panel is shown.
    *  Hidden terminals (other server selected, or toggled off) keep their shells. */
@@ -341,6 +350,11 @@ export function App() {
     if (serverId) addTerminalTab(serverId, { ...options, container: c.id, name: c.name });
   };
   const listed = serverList.find((s) => s.profile.id === serverId);
+  const openRun = (image = "") => {
+    // One at a time: bring back the one still working.
+    if (runForm && running) setRunForm({ ...runForm, hidden: false });
+    else if (listed) setRunForm({ key: Date.now(), server: listed.profile, image, hidden: false });
+  };
   // While the overview loads or fails, the header still comes from the server
   // list, so Edit stays reachable when the server cannot be reached.
   const header = useMemo(
@@ -386,10 +400,28 @@ export function App() {
             }
             terminalCount={terminals.find((x) => x.id === header.profile.id)?.tabs.length ?? 0}
             onToggleTerminal={() => toggleTerminal(header.profile.id)}
+            onRun={() => openRun()}
           />
         )}
         {overview.data && connected && !inDetail && (
           <ResourceTabs active={tab} onChange={setTab} counts={counts} />
+        )}
+        {runForm && (
+          <RunContainer
+            key={runForm.key}
+            serverId={runForm.server.id}
+            serverName={runForm.server.name}
+            production={runForm.server.production}
+            initialImage={runForm.image}
+            hidden={runForm.hidden}
+            onHide={() => setRunForm((f) => f && { ...f, hidden: true })}
+            onShow={() => setRunForm((f) => f && { ...f, hidden: false })}
+            onClose={() => setRunForm(null)}
+            onOpenContainer={(c) => {
+              if (serverId !== runForm.server.id) selectServer(runForm.server.id);
+              showContainer(c.id);
+            }}
+          />
         )}
         <div className="main-scroll">
           {servers.isLoading || overview.isLoading ? (
@@ -433,6 +465,7 @@ export function App() {
                 serverName={overview.data.profile.name}
                 production={overview.data.profile.production}
                 imageId={openImage}
+                onRun={openRun}
                 containers={groups.data?.flatMap((g) => g.containers)}
                 onOpenOverview={() => setTab("overview")}
                 onBack={() => setOpenImage(null)}
@@ -445,6 +478,7 @@ export function App() {
                 production={overview.data.profile.production}
                 containers={groups.data?.flatMap((g) => g.containers)}
                 onOpen={setOpenImage}
+                onRun={openRun}
               />
             )
           ) : tab === "volumes" && overview.data ? (
@@ -621,6 +655,7 @@ export function App() {
             if (serverId) toggleTerminal(serverId);
           }}
           onExec={openExec}
+          onRun={() => openRun()}
           onNewTerminalTab={() => {
             if (serverId) addTerminalTab(serverId);
           }}

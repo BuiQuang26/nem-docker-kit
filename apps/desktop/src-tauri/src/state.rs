@@ -6,11 +6,11 @@ use std::time::Instant;
 use nem_core::{
     ActiveTransport, AuthMethod, ComposeAction, ComposeCheck, ComposeFile, ComposeProject,
     ComposeRun, ComposeSave, ComposeSaved, ConnectionState, ContainerAction, ContainerDetail,
-    ContainerStats, ContainerSummary, DiskUsage, DockerEvent, EventsPage, EventsQuery, HostStats,
-    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
-    NetworkDetail, NetworkSummary, NetworksRemoved, PullResult, ServerId, ServerInfo,
-    ServerProfile, TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage,
-    VolumesRemoved,
+    ContainerRun, ContainerStats, ContainerSummary, DiskUsage, DockerEvent, EventsPage,
+    EventsQuery, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery,
+    NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved, PullResult,
+    RunResult, ServerId, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
+    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
 use nem_docker::{ComposeApi, DockerApi, DockerError};
@@ -96,6 +96,13 @@ impl Backend {
         match self {
             Self::Mock(m) => m.remove_container(id, force, volumes).await,
             Self::Remote(r) => r.remove_container(id, force, volumes).await,
+        }
+    }
+
+    pub async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+        match self {
+            Self::Mock(m) => m.run_container(spec).await,
+            Self::Remote(r) => r.run_container(spec).await,
         }
     }
 

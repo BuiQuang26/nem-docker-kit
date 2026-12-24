@@ -8,6 +8,15 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Run a new container from the server header, an image's menu or page, or the
+  Command Palette: image, name, ports, volumes and folders, environment
+  variables, network, restart policy, command, entrypoint, memory and CPU
+  limits, user, working directory and labels. Pulls the image when the server
+  lacks it, and can go on in the background. A container that fails to start
+  is removed again, so the form can be fixed and retried with the same name.
+
 ### Removed
 
 - CPU and RAM columns in the container list, which never showed a value on a

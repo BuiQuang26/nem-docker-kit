@@ -50,6 +50,7 @@ pub fn run() {
             commands::list_networks,
             commands::inspect_network,
             commands::create_network,
+            commands::run_container,
             commands::remove_network,
             commands::connect_network,
             commands::disconnect_network,

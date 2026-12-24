@@ -15,11 +15,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use nem_core::{
-    ActiveTransport, ContainerAction, ContainerDetail, ContainerStats, ContainerSummary, DiskUsage,
-    DockerEvent, EventsPage, EventsQuery, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
-    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
-    NetworksRemoved, PullResult, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
-    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    ActiveTransport, ContainerAction, ContainerDetail, ContainerRun, ContainerStats,
+    ContainerSummary, DiskUsage, DockerEvent, EventsPage, EventsQuery, HostStats, ImageDetail,
+    ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
+    NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerInfo, ServerProfile,
+    TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::{Connector, DockerApi, DockerError, HttpDocker};
 use tokio::sync::{Mutex, OnceCell};
@@ -194,6 +194,10 @@ impl DockerApi for RemoteHost {
         volumes: bool,
     ) -> Result<(), DockerError> {
         self.docker.remove_container(id, force, volumes).await
+    }
+
+    async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+        self.docker.run_container(spec).await
     }
 
     async fn inspect_container(&self, id: &str) -> Result<ContainerDetail, DockerError> {
