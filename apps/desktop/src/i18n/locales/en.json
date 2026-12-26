@@ -259,7 +259,14 @@
     "noEventStore": "This server has no event recorder."
   },
   "registry": {
-    "open": "Registry logins",
+    "add": "Add registry",
+    "addTitle": "Add registry",
+    "editTitle": "Edit login for {{registry}}",
+    "editOf": "Edit login for {{registry}}",
+    "save": "Save",
+    "none": "Not logged in to any registry. Public images can still be pulled.",
+    "replaces": "Logged in to {{registry}} as {{username}}. A new login replaces this account.",
+    "open": "Registries",
     "title": "Registry logins",
     "login": "Log in to registry",
     "submit": "Log in",

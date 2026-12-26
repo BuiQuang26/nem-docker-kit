@@ -259,8 +259,15 @@
     "noEventStore": "Server này chưa có bộ ghi sự kiện."
   },
   "registry": {
-    "open": "Đăng nhập registry",
-    "title": "Đăng nhập registry",
+    "add": "Thêm registry",
+    "addTitle": "Thêm registry",
+    "editTitle": "Sửa đăng nhập {{registry}}",
+    "editOf": "Sửa đăng nhập {{registry}}",
+    "save": "Lưu",
+    "none": "Chưa đăng nhập registry nào. Image công khai vẫn pull được.",
+    "replaces": "Đang đăng nhập {{registry}} bằng tài khoản {{username}}. Đăng nhập mới sẽ thay tài khoản này.",
+    "open": "Registry",
+    "title": "Registry đã đăng nhập",
     "login": "Đăng nhập registry",
     "submit": "Đăng nhập",
     "logout": "Đăng xuất",

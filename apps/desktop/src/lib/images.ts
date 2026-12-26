@@ -59,6 +59,12 @@ export function registryOf(ref: string): string {
   return ["index.docker.io", "registry-1.docker.io", "hub.docker.com"].includes(host) ? "docker.io" : host;
 }
 
+/** A typed registry (`https://GHCR.io/`) as logins name it, or null while it is not one. */
+export function typedRegistry(s: string): string | null {
+  const host = s.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  return /[.:]/.test(host) || host === "localhost" ? registryOf(`${host}/x`) : null;
+}
+
 /** `nginx` → `nginx:latest`, as the backend does before pulling. */
 export function withDefaultTag(ref: string): string {
   const last = ref.split("/").pop() ?? ref;

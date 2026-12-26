@@ -8,6 +8,7 @@ import { formatBytes, formatRelative } from "../lib/format";
 import { type ImageRow, imageRows, isDangling, shortImageId } from "../lib/images";
 import { type ImageTarget, useImageActions } from "./ImageActions";
 import { Icon } from "./Icon";
+import { useRegistryLogins } from "./RegistryDialog";
 import { RowMenu } from "./RowMenu";
 
 type Filter = "all" | "inUse" | "unused" | "dangling";
@@ -65,6 +66,7 @@ export function ImagesView({ serverId, production, containers, onOpen, onRun }: 
     queryFn: () => api.diskUsage(serverId),
     staleTime: 5 * 60_000,
   });
+  const registryCount = useRegistryLogins(serverId).data?.length ?? 0;
   const actions = useImageActions({
     serverId,
     production,
@@ -153,6 +155,7 @@ export function ImagesView({ serverId, production, containers, onOpen, onRun }: 
         <div className="toolbar-actions">
           <button type="button" className="btn" onClick={actions.openRegistries}>
             {t("registry.open")}
+            {registryCount > 0 && ` (${registryCount})`}
           </button>
           <button
             type="button"

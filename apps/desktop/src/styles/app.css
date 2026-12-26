@@ -1699,8 +1699,11 @@ select {
   gap: 10px;
   padding: 6px 0;
 }
-.registry-list .btn {
-  margin-left: auto;
+.registry-name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .confirm-list {
