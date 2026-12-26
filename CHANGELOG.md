@@ -10,6 +10,11 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ### Added
 
+- Registry logins: pull and run private images from Docker Hub, GHCR or any
+  other registry. Log in from the Images screen, or straight from a pull that
+  was refused, which is then tried again. Logins belong to one server and are
+  checked before they are kept, in the OS keychain or until the app quits.
+  Compose still uses the server's own `docker login`.
 - Dropped connections come back by themselves: when the network fails, the
   server restarts or the computer wakes from sleep, the app tries again after
   1, 2, 4… up to every 30 seconds, also for servers that are not on screen, and

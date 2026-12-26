@@ -295,7 +295,7 @@ impl<C: Connector> HttpDocker<C> {
             // Before the old container goes: the pull is what may fail.
             let image = format!("/images/{EVENT_STORE_IMAGE}/json");
             if found(self.versioned_get(&image).await)?.is_none() {
-                self.pull_image(EVENT_STORE_IMAGE).await?;
+                self.pull_image(EVENT_STORE_IMAGE, None).await?;
             }
             if current.is_some() {
                 self.remove_container(EVENT_STORE_NAME, true, false).await?;

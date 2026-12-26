@@ -6,7 +6,7 @@
 
 mod sqlite;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::RwLock;
 
 pub use sqlite::SqliteStore;
@@ -38,11 +38,26 @@ pub trait KnownHostStore: Send + Sync {
     fn forget_host_key(&self, id: &ServerId) -> Result<(), StorageError>;
 }
 
+/// Registries each server's pulls log in to, with the user name. Passwords
+/// never go here.
+pub trait RegistryLoginStore: Send + Sync {
+    /// Registry → user name.
+    fn registry_logins(&self, id: &ServerId) -> Result<BTreeMap<String, String>, StorageError>;
+    fn set_registry_login(
+        &self,
+        id: &ServerId,
+        registry: &str,
+        username: &str,
+    ) -> Result<(), StorageError>;
+    fn remove_registry_login(&self, id: &ServerId, registry: &str) -> Result<(), StorageError>;
+}
+
 /// In-memory store, keeps insertion order.
 #[derive(Debug, Default)]
 pub struct MemoryProfileStore {
     profiles: RwLock<Vec<ServerProfile>>,
     known_hosts: RwLock<HashMap<ServerId, String>>,
+    registry_logins: RwLock<HashMap<ServerId, BTreeMap<String, String>>>,
 }
 
 impl MemoryProfileStore {
@@ -50,6 +65,7 @@ impl MemoryProfileStore {
         Self {
             profiles: RwLock::new(profiles),
             known_hosts: RwLock::default(),
+            registry_logins: RwLock::default(),
         }
     }
 
@@ -128,6 +144,36 @@ impl KnownHostStore for MemoryProfileStore {
     }
 }
 
+impl RegistryLoginStore for MemoryProfileStore {
+    fn registry_logins(&self, id: &ServerId) -> Result<BTreeMap<String, String>, StorageError> {
+        let all = self.registry_logins.read().map_err(Self::lock_err)?;
+        Ok(all.get(id).cloned().unwrap_or_default())
+    }
+
+    fn set_registry_login(
+        &self,
+        id: &ServerId,
+        registry: &str,
+        username: &str,
+    ) -> Result<(), StorageError> {
+        self.registry_logins
+            .write()
+            .map_err(Self::lock_err)?
+            .entry(id.clone())
+            .or_default()
+            .insert(registry.to_owned(), username.to_owned());
+        Ok(())
+    }
+
+    fn remove_registry_login(&self, id: &ServerId, registry: &str) -> Result<(), StorageError> {
+        let mut all = self.registry_logins.write().map_err(Self::lock_err)?;
+        if let Some(mine) = all.get_mut(id) {
+            mine.remove(registry);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,7 +236,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn crud<S: ProfileStore + KnownHostStore>(store: &S) {
+    fn crud<S: ProfileStore + KnownHostStore + RegistryLoginStore>(store: &S) {
+        let id = ServerId::new("built-in");
+        store.set_registry_login(&id, "ghcr.io", "old").unwrap();
+        store.set_registry_login(&id, "ghcr.io", "me").unwrap();
+        store.set_registry_login(&id, "docker.io", "hub").unwrap();
+        store.remove_registry_login(&id, "docker.io").unwrap();
+        let logins = store.registry_logins(&id).unwrap();
+        assert_eq!(logins, BTreeMap::from([("ghcr.io".into(), "me".into())]));
+        assert!(
+            store
+                .registry_logins(&ServerId::new("a"))
+                .unwrap()
+                .is_empty()
+        );
+
         store.insert(profile("a")).unwrap();
         assert!(matches!(
             store.insert(profile("a")),

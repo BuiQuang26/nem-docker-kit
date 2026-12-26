@@ -19,6 +19,7 @@ use nem_core::{
 
 use tokio::io::AsyncWrite;
 
+use crate::RegistryAuth;
 use crate::mock_files::MockFiles;
 use crate::{
     ALL_EVENT_KINDS, ComposeApi, ComposeError, DockerApi, DockerError, IMPORTANT_EVENTS,
@@ -1239,11 +1240,15 @@ impl DockerApi for MockDocker {
         Ok(())
     }
 
-    async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+    async fn run_container(
+        &self,
+        spec: &ContainerRun,
+        auth: Option<&RegistryAuth>,
+    ) -> Result<RunResult, DockerError> {
         check_run_spec(spec)?;
         let refused = |status, message: String| DockerError::Api { status, message };
         if !spec.image_is_id() && (spec.pull || self.find_image(&spec.image).is_err()) {
-            self.pull_image(&spec.image).await?;
+            self.pull_image(&spec.image, auth).await?;
         }
         let image = self.find_image(&spec.image)?;
         let id = fake_id(&format!("run-{}-{}", now(), self.list().len()));
@@ -1546,7 +1551,11 @@ impl DockerApi for MockDocker {
         Ok(sample_detail(&i))
     }
 
-    async fn pull_image(&self, reference: &str) -> Result<PullResult, DockerError> {
+    async fn pull_image(
+        &self,
+        reference: &str,
+        auth: Option<&RegistryAuth>,
+    ) -> Result<PullResult, DockerError> {
         check_image_ref(reference)?;
         let reference = nem_core::with_default_tag(reference);
         // A registry is slow; long enough to see the "pulling" state.
@@ -1556,6 +1565,11 @@ impl DockerApi for MockDocker {
                 status: 404,
                 message: format!("manifest for {reference} not found: manifest unknown"),
             });
+        }
+        if reference.contains("private") && auth.is_none() {
+            return Err(DockerError::RegistryAuth(format!(
+                "pull access denied for {reference}, repository does not exist or may require 'docker login'"
+            )));
         }
         if self.find_image(&reference).is_ok() {
             return Ok(PullResult {
@@ -1575,6 +1589,17 @@ impl DockerApi for MockDocker {
             reference,
             up_to_date: false,
         })
+    }
+
+    /// Any login works but the password `wrong`.
+    async fn check_registry_login(&self, auth: &RegistryAuth) -> Result<(), DockerError> {
+        if auth.password.as_str() == "wrong" {
+            return Err(DockerError::Api {
+                status: 401,
+                message: "unauthorized: incorrect username or password".into(),
+            });
+        }
+        Ok(())
     }
 
     async fn remove_image(
@@ -2615,7 +2640,7 @@ mod tests {
             network: Some("proxy".into()),
             ..Default::default()
         };
-        let made = d.run_container(&spec).await.unwrap();
+        let made = d.run_container(&spec, None).await.unwrap();
         assert_eq!(made.name, "web");
         let c = d.inspect_container(&made.id).await.unwrap();
         assert_eq!(c.env, ["A=1"]);
@@ -2627,10 +2652,10 @@ mod tests {
             DockerError::Api { status, .. } => status,
             other => panic!("{other}"),
         };
-        assert_eq!(status(d.run_container(&spec).await.unwrap_err()), 409);
+        assert_eq!(status(d.run_container(&spec, None).await.unwrap_err()), 409);
         spec.name = Some("web-2".into());
         let before = d.container_count();
-        assert_eq!(status(d.run_container(&spec).await.unwrap_err()), 500);
+        assert_eq!(status(d.run_container(&spec, None).await.unwrap_err()), 500);
         assert_eq!(d.container_count(), before, "a taken port leaves nothing");
     }
 
@@ -2664,11 +2689,11 @@ mod tests {
         assert_eq!((r.untagged.len(), r.deleted.len()), (1, 0));
         assert_eq!(count(&d), before - 1);
 
-        let pulled = d.pull_image("nginx").await.unwrap();
+        let pulled = d.pull_image("nginx", None).await.unwrap();
         assert_eq!(pulled.reference, "nginx:latest");
         assert!(!pulled.up_to_date);
-        assert!(d.pull_image("nginx:latest").await.unwrap().up_to_date);
-        assert!(d.pull_image("nginx:nope").await.is_err());
+        assert!(d.pull_image("nginx:latest", None).await.unwrap().up_to_date);
+        assert!(d.pull_image("nginx:nope", None).await.is_err());
 
         let pruned = d.prune_images(false).await.unwrap();
         assert_eq!(pruned.deleted.len(), 5, "the dangling ones");

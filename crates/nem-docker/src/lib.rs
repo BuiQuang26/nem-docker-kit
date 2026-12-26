@@ -18,6 +18,7 @@ pub mod mock;
 mod mock_files;
 pub mod network;
 pub mod parse;
+pub mod registry;
 pub mod run;
 mod tar;
 pub mod volume;
@@ -26,6 +27,7 @@ pub use event_store::{DEFAULT_SOCKET, EVENT_STORE_NAME};
 pub use exec::{ExecHandle, ExecStream};
 pub use files::Upload;
 pub use http::{Connector, HttpDocker};
+pub use registry::RegistryAuth;
 
 use std::future::Future;
 
@@ -57,6 +59,9 @@ pub enum DockerError {
     /// The server has no container that saves events.
     #[error("the event store is not installed on this server")]
     NoEventStore,
+    /// The registry refused the pull without a (different) login.
+    #[error("{0}")]
+    RegistryAuth(String),
     /// Reading or writing the file on this computer failed.
     #[error("{0}")]
     Local(String),
@@ -199,6 +204,7 @@ pub trait DockerApi: Send + Sync {
     fn run_container(
         &self,
         spec: &ContainerRun,
+        auth: Option<&RegistryAuth>,
     ) -> impl Future<Output = Result<RunResult, DockerError>> + Send;
 
     /// `GET /containers/{id}/json`.
@@ -260,11 +266,18 @@ pub trait DockerApi: Send + Sync {
     ) -> impl Future<Output = Result<ImageDetail, DockerError>> + Send;
 
     /// `POST /images/create`; waits until the pull ends. `reference`
-    /// without a tag pulls `:latest`.
+    /// without a tag pulls `:latest`. `auth` must be for its registry.
     fn pull_image(
         &self,
         reference: &str,
+        auth: Option<&RegistryAuth>,
     ) -> impl Future<Output = Result<PullResult, DockerError>> + Send;
+
+    /// `POST /auth`: has the daemon try a registry login. Stores nothing.
+    fn check_registry_login(
+        &self,
+        auth: &RegistryAuth,
+    ) -> impl Future<Output = Result<(), DockerError>> + Send;
 
     /// `DELETE /images/{name}`. A tag only untags when the image has other
     /// tags; `force` also removes an image stopped containers use.

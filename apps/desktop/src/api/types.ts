@@ -664,3 +664,11 @@ export interface PickedFile {
   name: string;
   size: number;
 }
+
+/** A login pulls on one server use; the password never reaches the UI. */
+export interface RegistryLogin {
+  registry: string;
+  username: string;
+  /** In the OS keychain; otherwise only until the app quits. */
+  saved: boolean;
+}

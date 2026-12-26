@@ -10,6 +10,7 @@ use std::time::Duration;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::client::conn::http1::{self, SendRequest};
+use hyper::header::HeaderValue;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use nem_core::{
@@ -24,10 +25,10 @@ use tokio::sync::Mutex;
 
 use crate::{
     ALLOWED_EVENT_KINDS, DockerApi, DockerError, LISTED_EVENTS, MAX_EVENT_WINDOW_SECS, MAX_EVENTS,
-    MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, RUN_TIMEOUT_SECS, STOP_TIMEOUT_SECS,
-    Upload, check_container_ref, check_image_ref, check_network_ref, check_run_spec,
-    check_volume_name, container, event_store, image, is_noisy_event, is_overview_event, network,
-    parse, run, stored_page, volume,
+    MAX_LOG_LINES, PRUNE_TIMEOUT_SECS, PULL_TIMEOUT_SECS, RUN_TIMEOUT_SECS, RegistryAuth,
+    STOP_TIMEOUT_SECS, Upload, check_container_ref, check_image_ref, check_network_ref,
+    check_run_spec, check_volume_name, container, event_store, image, is_noisy_event,
+    is_overview_event, network, parse, registry, run, stored_page, volume,
 };
 
 /// Opens a fresh byte stream to the Docker daemon.
@@ -188,6 +189,16 @@ impl<C: Connector> HttpDocker<C> {
         body: Bytes,
         timeout: Duration,
     ) -> Result<Bytes, DockerError> {
+        let req = build_request(&method, path, body)?;
+        self.send_alone(path, req, timeout).await
+    }
+
+    async fn send_alone(
+        &self,
+        path: &str,
+        req: Request<Full<Bytes>>,
+        timeout: Duration,
+    ) -> Result<Bytes, DockerError> {
         let run = async {
             let mut sender = self.open().await?;
             sender
@@ -195,7 +206,7 @@ impl<C: Connector> HttpDocker<C> {
                 .await
                 .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?;
             let resp = sender
-                .send_request(build_request(&method, path, body)?)
+                .send_request(req)
                 .await
                 .map_err(|e| DockerError::Transport(format!("{path}: {e}")))?;
             read_response(path, resp).await
@@ -477,10 +488,14 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         Ok(lines)
     }
 
-    async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+    async fn run_container(
+        &self,
+        spec: &ContainerRun,
+        auth: Option<&RegistryAuth>,
+    ) -> Result<RunResult, DockerError> {
         check_run_spec(spec)?;
         if spec.pull && !spec.image_is_id() {
-            self.pull_image(&spec.image).await?;
+            self.pull_image(&spec.image, auth).await?;
         }
         let path = match &spec.name {
             Some(n) => format!("/containers/create?name={}", percent_encode(n)),
@@ -492,7 +507,7 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         let create = || self.request_alone(Method::POST, &path, body.clone(), wait);
         let answer = match create().await {
             Err(e) if run::is_missing_image(&e) && !spec.image_is_id() => {
-                self.pull_image(&spec.image).await?;
+                self.pull_image(&spec.image, auth).await?;
                 create().await?
             }
             other => other?,
@@ -571,7 +586,11 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
         image::detail_from_json(&inspect, &history)
     }
 
-    async fn pull_image(&self, reference: &str) -> Result<PullResult, DockerError> {
+    async fn pull_image(
+        &self,
+        reference: &str,
+        auth: Option<&RegistryAuth>,
+    ) -> Result<PullResult, DockerError> {
         check_image_ref(reference)?;
         let reference = nem_core::with_default_tag(reference);
         let path = self
@@ -580,15 +599,32 @@ impl<C: Connector> DockerApi for HttpDocker<C> {
                 percent_encode(&reference)
             ))
             .await?;
-        let body = self
-            .request_alone(
-                Method::POST,
-                &path,
-                Bytes::new(),
-                Duration::from_secs(PULL_TIMEOUT_SECS),
-            )
-            .await?;
-        image::pull_result_from_stream(&reference, &body)
+        let mut req = build_request(&Method::POST, &path, Bytes::new())?;
+        if let Some(auth) = auth {
+            let mut value = HeaderValue::from_str(&auth.header())
+                .map_err(|e| DockerError::Transport(e.to_string()))?;
+            value.set_sensitive(true);
+            req.headers_mut().insert("X-Registry-Auth", value);
+        }
+        // The answer is an error status, or an error inside the stream.
+        self.send_alone(&path, req, Duration::from_secs(PULL_TIMEOUT_SECS))
+            .await
+            .and_then(|body| image::pull_result_from_stream(&reference, &body))
+            .map_err(|e| match e {
+                DockerError::Api { message, .. } if registry::wants_login(&message) => {
+                    DockerError::RegistryAuth(message)
+                }
+                e => e,
+            })
+    }
+
+    async fn check_registry_login(&self, auth: &RegistryAuth) -> Result<(), DockerError> {
+        let path = self.versioned("/auth").await?;
+        let body = Bytes::copy_from_slice(auth.json().as_bytes());
+        // The daemon asks the registry, which may be slow to answer.
+        self.request_alone(Method::POST, &path, body, Duration::from_secs(60))
+            .await
+            .map(drop)
     }
 
     async fn remove_image(

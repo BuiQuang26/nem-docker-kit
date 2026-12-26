@@ -84,6 +84,8 @@ impl From<nem_docker::DockerError> for CommandError {
             D::FileExists(_) => Self::new("fileExists", e.to_string()),
             D::NotVisible(_) => Self::new("fileNotVisible", e.to_string()),
             D::NoEventStore => Self::new("noEventStore", e.to_string()),
+            // The registry's own words; the UI offers to log in.
+            D::RegistryAuth(_) => Self::new("registryAuth", e.to_string()),
             D::Local(_) => Self::new("localFile", e.to_string()),
             _ => Self::new("docker", e.to_string()),
         }

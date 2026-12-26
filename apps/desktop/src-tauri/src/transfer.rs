@@ -451,13 +451,16 @@ mod tests {
             ln -s /nowhere broken; ln -s 'sub dir' dirlink; ln -s bin 'sub dir/up'; echo x > 'sub dir/tên có dấu.txt'
             touch "$(printf 'two\nlines')"
             dd if=/dev/zero of=big bs=1M count=30 2>/dev/null; exec sleep 600"#;
-        b.run_container(&ContainerRun {
-            image: "alpine:3".into(),
-            name: Some(NAME.into()),
-            command: vec!["sh".into(), "-c".into(), setup.into()],
-            user: None,
-            ..Default::default()
-        })
+        b.run_container(
+            &ContainerRun {
+                image: "alpine:3".into(),
+                name: Some(NAME.into()),
+                command: vec!["sh".into(), "-c".into(), setup.into()],
+                user: None,
+                ..Default::default()
+            },
+            None,
+        )
         .await
         .unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;

@@ -12,6 +12,7 @@ pub mod files;
 pub mod host;
 pub mod image;
 pub mod network;
+pub mod registry;
 pub mod run;
 pub mod server;
 pub mod volume;
@@ -44,6 +45,7 @@ pub use network::{
     NetworkSummary, NetworksRemoved, is_predefined_network, is_valid_alias, is_valid_network_ref,
     parse_cidr,
 };
+pub use registry::{DOCKER_HUB, RegistryLogin, normalize_registry, registry_of};
 pub use run::{
     ContainerRun, PortPublish, RestartPolicy, RunMount, RunMountKind, RunResult,
     is_valid_container_name,

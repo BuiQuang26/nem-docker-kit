@@ -255,7 +255,24 @@
     "localFile": "Không đọc hoặc ghi được file trên máy này.",
     "terminalLimit": "Đang mở quá nhiều terminal trên server này (tối đa 4).",
     "terminalClosed": "Phiên terminal này đã kết thúc.",
+    "registryAuth": "Registry yêu cầu đăng nhập.",
     "noEventStore": "Server này chưa có bộ ghi sự kiện."
+  },
+  "registry": {
+    "open": "Đăng nhập registry",
+    "title": "Đăng nhập registry",
+    "login": "Đăng nhập registry",
+    "submit": "Đăng nhập",
+    "logout": "Đăng xuất",
+    "logoutFrom": "Đăng xuất khỏi {{registry}}",
+    "sessionOnly": "đến khi đóng ứng dụng",
+    "registry": "Registry",
+    "hubHint": "Với Docker Hub, nhập docker.io.",
+    "username": "Tên đăng nhập",
+    "password": "Mật khẩu hoặc access token",
+    "invalid": "Chỉ nhập tên miền của registry, ví dụ ghcr.io hoặc registry.example.com:5000.",
+    "failed": "Không đăng nhập được: {{message}}",
+    "note": "Chỉ dùng khi pull hoặc chạy image trên server này. Mật khẩu được gửi cho Docker trên server khi pull, không lưu ở đó. Compose vẫn dùng docker login trên server. Nên dùng token chỉ có quyền đọc."
   },
   "comingSoon": {
     "title": "Đang phát triển",
@@ -666,7 +683,7 @@
     "pullPlaceholder": "nginx:1.27 hoặc ghcr.io/org/app:tag",
     "pullInvalid": "Tên image không hợp lệ.",
     "pullWillTag": "Không ghi tag nên sẽ pull {{ref}}.",
-    "pullHelp": "Không ghi tag sẽ lấy :latest. Chưa hỗ trợ registry cần đăng nhập.",
+    "pullHelp": "Không ghi tag sẽ lấy :latest. Image riêng tư cần đăng nhập registry trước.",
     "pullSubmit": "Pull",
     "pulling": "Đang pull {{ref}}… image lớn có thể mất vài phút. Bạn có thể sang màn hình khác trong lúc chờ.",
     "pulled": "Đã pull {{ref}}.",

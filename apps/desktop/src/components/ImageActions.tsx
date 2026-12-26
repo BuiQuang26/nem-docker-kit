@@ -12,8 +12,9 @@ import type {
   ServerId,
 } from "../api/types";
 import { formatBytes } from "../lib/format";
-import { isDangling, isValidImageRef, shortImageId, withDefaultTag } from "../lib/images";
+import { isDangling, isValidImageRef, registryOf, shortImageId, withDefaultTag } from "../lib/images";
 import { ModalDialog } from "./Modal";
+import { RegistryDialog } from "./RegistryDialog";
 
 /** What removing needs to know about one row. */
 export interface ImageTarget {
@@ -67,6 +68,8 @@ export function useImageActions({
   const queryClient = useQueryClient();
   const [notices, setNotices] = useState<Notice[]>([]);
   const [pullOpen, setPullOpen] = useState<string | null>(null);
+  /** Registry logins; with `retry`, for a pull that was refused. */
+  const [registries, setRegistries] = useState<{ retry?: { id: number; ref: string } } | null>(null);
   const [pruneOpen, setPruneOpen] = useState(false);
   const [removing, setRemoving] = useState<ImageTarget[] | null>(null);
   const [busy, setBusy] = useState<Set<string>>(new Set());
@@ -178,6 +181,22 @@ export function useImageActions({
           }}
         />
       )}
+      {registries && (
+        <RegistryDialog
+          serverId={serverId}
+          initialRegistry={registries.retry && registryOf(registries.retry.ref)}
+          onClose={() => setRegistries(null)}
+          onLoggedIn={
+            registries.retry &&
+            (() => {
+              const { id, ref } = registries.retry!;
+              setRegistries(null);
+              dismissPull(id);
+              pull.mutate(ref);
+            })
+          }
+        />
+      )}
       {removing && (
         <RemoveDialog
           targets={removing}
@@ -222,6 +241,15 @@ export function useImageActions({
                   ? t("images.upToDate", { ref: p.data.reference })
                   : t("images.pulled", { ref: p.data?.reference ?? p.reference })}
           </span>
+          {p.error?.code === "registryAuth" && (
+            <button
+              type="button"
+              className="btn btn-banner"
+              onClick={() => setRegistries({ retry: { id: p.id, ref: p.reference } })}
+            >
+              {t("registry.login")}
+            </button>
+          )}
           {p.status !== "pending" && (
             <button type="button" className="btn btn-banner" onClick={() => dismissPull(p.id)}>
               {t("actions.dismiss")}
@@ -253,6 +281,7 @@ export function useImageActions({
     openPull: (initial = "") => setPullOpen(initial),
     /** Pull again what a tag names (fetch a newer build of it). */
     repull: (ref: string) => pull.mutate(ref),
+    openRegistries: () => setRegistries({}),
     openPrune: () => setPruneOpen(true),
     requestRemove: (targets: ImageTarget[]) => targets.length > 0 && setRemoving(targets),
     pulling: pulls.some((p) => p.status === "pending"),

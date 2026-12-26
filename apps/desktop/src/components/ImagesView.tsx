@@ -151,6 +151,9 @@ export function ImagesView({ serverId, production, containers, onOpen, onRun }: 
           ))}
         </div>
         <div className="toolbar-actions">
+          <button type="button" className="btn" onClick={actions.openRegistries}>
+            {t("registry.open")}
+          </button>
           <button
             type="button"
             className="btn"

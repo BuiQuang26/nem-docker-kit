@@ -40,6 +40,7 @@ import type {
   ServerInfo,
   ProbeReport,
   PullResult,
+  RegistryLogin,
   RunResult,
   ServerInput,
   ServerListItem,
@@ -52,6 +53,7 @@ import type {
   VolumesRemoved,
 } from "./types";
 import { mockList, mockRead } from "./mockFiles";
+import { registryOf } from "../lib/images";
 import { cidrContains, isBlockStart, isValidAlias, isValidNetworkName, parseCidr, parseIp } from "../lib/networks";
 
 const MB = 1024 * 1024;
@@ -613,12 +615,31 @@ function pruneImages(id: string, all: boolean): ImagesRemoved {
   return out;
 }
 
+/** Registry logins per server; any works but the password "wrong". */
+const registryLogins: Record<string, RegistryLogin[]> = {};
+
+async function registryLogin(id: string, args: Record<string, unknown>): Promise<RegistryLogin> {
+  await new Promise((r) => setTimeout(r, 600));
+  const registry = registryOf(`${(args.registry as string).trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "")}/x`);
+  if (args.password === "wrong") throw fail("registryLoginFailed", "unauthorized: incorrect username or password");
+  const login = { registry, username: (args.username as string).trim(), saved: args.save as boolean };
+  registryLogins[id] = [...(registryLogins[id] ?? []).filter((l) => l.registry !== registry), login].sort((a, b) =>
+    a.registry.localeCompare(b.registry),
+  );
+  return login;
+}
+
 async function pullImage(id: string, raw: string): Promise<PullResult> {
   const ref = withDefaultTag(raw.trim());
   if (!IMAGE_REF.test(ref)) throw fail("docker", `invalid image reference "${raw}"`);
   await new Promise((r) => setTimeout(r, 1500)); // registries are slow
   if (ref.endsWith(":nope") || ref.includes("does-not-exist"))
     throw fail("dockerNotFound", `manifest for ${ref} not found: manifest unknown`);
+  if (ref.includes("private") && !registryLogins[id]?.some((l) => l.registry === registryOf(ref)))
+    throw fail(
+      "registryAuth",
+      `pull access denied for ${ref}, repository does not exist or may require 'docker login'`,
+    );
   const store = storeOf(id);
   if (store.some((i) => i.tags.includes(ref)))
     return { reference: ref, status: `Status: Image is up to date for ${ref}`, upToDate: true };
@@ -1594,6 +1615,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       }
       return hostStats(p.id) as T;
     }
+    case "list_registry_logins":
+    case "registry_login":
+    case "registry_logout":
     case "inspect_image":
     case "pull_image":
     case "remove_image":
@@ -1601,6 +1625,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       if (!p) throw fail("serverNotFound", `server ${id} not found`);
       if (!hosts[p.id] || connections[p.id]?.state !== "connected")
         throw fail("notConnected", `server ${id} is not connected`);
+      if (cmd === "list_registry_logins") return [...(registryLogins[p.id] ?? [])] as T;
+      if (cmd === "registry_login") return (await registryLogin(p.id, args!)) as T;
+      if (cmd === "registry_logout") {
+        registryLogins[p.id] = (registryLogins[p.id] ?? []).filter((l) => l.registry !== args!.registry);
+        return undefined as T;
+      }
       if (cmd === "inspect_image") return imageDetailOf(findImage(p.id, args!.image as string)) as T;
       if (cmd === "pull_image") return (await pullImage(p.id, args!.reference as string)) as T;
       if (cmd === "remove_image")

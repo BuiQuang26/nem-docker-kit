@@ -4,6 +4,7 @@
 //! added when something needs to be queried. Schema changes go through
 //! [`MIGRATIONS`], tracked with `PRAGMA user_version`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use nem_core::{ServerId, ServerProfile};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{KnownHostStore, ProfileStore, StorageError};
+use crate::{KnownHostStore, ProfileStore, RegistryLoginStore, StorageError};
 
 /// Index `i` upgrades the schema from version `i` to `i + 1`.
 const MIGRATIONS: &[&str] = &[
@@ -25,6 +26,14 @@ const MIGRATIONS: &[&str] = &[
          server_id   TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
          fingerprint TEXT NOT NULL,
          added_at    INTEGER NOT NULL
+     );",
+    // 2: registry logins (passwords are in the keychain). No foreign key:
+    // built-in servers are not in `servers`.
+    "CREATE TABLE registry_logins (
+         server_id TEXT NOT NULL,
+         registry  TEXT NOT NULL,
+         username  TEXT NOT NULL,
+         PRIMARY KEY (server_id, registry)
      );",
 ];
 
@@ -257,5 +266,43 @@ impl KnownHostStore for SqliteStore {
             )
             .map_err(|e| unavailable(&e))?;
         Ok(())
+    }
+}
+
+impl RegistryLoginStore for SqliteStore {
+    fn registry_logins(&self, id: &ServerId) -> Result<BTreeMap<String, String>, StorageError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT registry, username FROM registry_logins WHERE server_id = ?1")
+            .map_err(|e| unavailable(&e))?;
+        stmt.query_map([id.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .and_then(Iterator::collect)
+            .map_err(|e| unavailable(&e))
+    }
+
+    fn set_registry_login(
+        &self,
+        id: &ServerId,
+        registry: &str,
+        username: &str,
+    ) -> Result<(), StorageError> {
+        self.conn()?
+            .execute(
+                "INSERT INTO registry_logins (server_id, registry, username) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(server_id, registry) DO UPDATE SET username = ?3",
+                params![id.as_str(), registry, username],
+            )
+            .map(drop)
+            .map_err(|e| unavailable(&e))
+    }
+
+    fn remove_registry_login(&self, id: &ServerId, registry: &str) -> Result<(), StorageError> {
+        self.conn()?
+            .execute(
+                "DELETE FROM registry_logins WHERE server_id = ?1 AND registry = ?2",
+                params![id.as_str(), registry],
+            )
+            .map(drop)
+            .map_err(|e| unavailable(&e))
     }
 }

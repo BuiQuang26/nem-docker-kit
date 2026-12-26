@@ -22,7 +22,9 @@ use nem_core::{
     PullResult, RunResult, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
     VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
-use nem_docker::{Connector, DEFAULT_SOCKET, DockerApi, DockerError, HttpDocker, Upload};
+use nem_docker::{
+    Connector, DEFAULT_SOCKET, DockerApi, DockerError, HttpDocker, RegistryAuth, Upload,
+};
 use tokio::io::AsyncWrite;
 use tokio::sync::{Mutex, OnceCell};
 
@@ -239,8 +241,12 @@ impl DockerApi for RemoteHost {
         self.docker.remove_container(id, force, volumes).await
     }
 
-    async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
-        self.docker.run_container(spec).await
+    async fn run_container(
+        &self,
+        spec: &ContainerRun,
+        auth: Option<&RegistryAuth>,
+    ) -> Result<RunResult, DockerError> {
+        self.docker.run_container(spec, auth).await
     }
 
     async fn inspect_container(&self, id: &str) -> Result<ContainerDetail, DockerError> {
@@ -285,8 +291,16 @@ impl DockerApi for RemoteHost {
         self.docker.inspect_image(reference).await
     }
 
-    async fn pull_image(&self, reference: &str) -> Result<PullResult, DockerError> {
-        self.docker.pull_image(reference).await
+    async fn pull_image(
+        &self,
+        reference: &str,
+        auth: Option<&RegistryAuth>,
+    ) -> Result<PullResult, DockerError> {
+        self.docker.pull_image(reference, auth).await
+    }
+
+    async fn check_registry_login(&self, auth: &RegistryAuth) -> Result<(), DockerError> {
+        self.docker.check_registry_login(auth).await
     }
 
     async fn remove_image(

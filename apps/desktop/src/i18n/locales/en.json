@@ -255,7 +255,24 @@
     "localFile": "Could not read or write the file on this computer.",
     "terminalLimit": "Too many terminals open on this server (at most 4).",
     "terminalClosed": "This terminal session has ended.",
+    "registryAuth": "The registry requires a login.",
     "noEventStore": "This server has no event recorder."
+  },
+  "registry": {
+    "open": "Registry logins",
+    "title": "Registry logins",
+    "login": "Log in to registry",
+    "submit": "Log in",
+    "logout": "Log out",
+    "logoutFrom": "Log out of {{registry}}",
+    "sessionOnly": "until the app quits",
+    "registry": "Registry",
+    "hubHint": "For Docker Hub, enter docker.io.",
+    "username": "User name",
+    "password": "Password or access token",
+    "invalid": "Enter only the registry host, such as ghcr.io or registry.example.com:5000.",
+    "failed": "Could not log in: {{message}}",
+    "note": "Only used to pull or run images on this server. The password is sent to Docker on the server for each pull and not stored there. Compose still uses the server's own docker login. A read-only token is best."
   },
   "comingSoon": {
     "title": "In progress",
@@ -666,7 +683,7 @@
     "pullPlaceholder": "nginx:1.27 or ghcr.io/org/app:tag",
     "pullInvalid": "Not a valid image name.",
     "pullWillTag": "No tag given, so {{ref}} will be pulled.",
-    "pullHelp": "Without a tag, :latest is pulled. Registries that need a login are not supported yet.",
+    "pullHelp": "Without a tag, :latest is pulled. Private images need a registry login first.",
     "pullSubmit": "Pull",
     "pulling": "Pulling {{ref}}… a large image can take a few minutes. You can use other screens meanwhile.",
     "pulled": "Pulled {{ref}}.",

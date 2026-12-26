@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { api } from "../api/client";
 import type { CommandError, ContainerRun, PortPublish, RestartPolicy, RunMount, RunResult, ServerId } from "../api/types";
-import { isValidImageRef, withDefaultTag } from "../lib/images";
+import { isValidImageRef, registryOf, withDefaultTag } from "../lib/images";
 import { ACTIVE_STATES } from "../lib/networks";
 import {
   isCleanPath,
@@ -19,6 +19,7 @@ import {
 import { isValidVolumeName, parseKeyValues } from "../lib/volumes";
 import { Icon } from "./Icon";
 import { ModalDialog } from "./Modal";
+import { RegistryDialog } from "./RegistryDialog";
 import { Select } from "./Select";
 
 export const RUN_KEY = "runContainer";
@@ -98,6 +99,8 @@ export function RunContainer({
   const [user, setUser] = useState("");
   const [workingDir, setWorkingDir] = useState("");
   const [labels, setLabels] = useState("");
+  /** Registry to log in to, after it refused the image. */
+  const [loginTo, setLoginTo] = useState<string | null>(null);
 
   const images = useQuery({ queryKey: ["images", serverId], queryFn: () => api.listImages(serverId), enabled: !hidden });
   const groups = useQuery({
@@ -314,7 +317,7 @@ export function RunContainer({
     </button>
   );
 
-  return (
+  const form = (
     <ModalDialog
       title={t("run.title")}
       size="lg"
@@ -638,8 +641,37 @@ export function RunContainer({
       {error && (
         <p ref={errorRef} className="form-error" role="alert">
           {t("run.failed", { message: error.message })}
+          {error.code === "registryAuth" && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="link"
+                onClick={() => setLoginTo(registryOf(run.variables?.image ?? ref))}
+              >
+                {t("registry.login")}
+              </button>
+            </>
+          )}
         </p>
       )}
     </ModalDialog>
+  );
+
+  return (
+    <>
+      {form}
+      {loginTo != null && (
+        <RegistryDialog
+          serverId={serverId}
+          initialRegistry={loginTo}
+          onClose={() => setLoginTo(null)}
+          onLoggedIn={() => {
+            setLoginTo(null);
+            if (spec) run.mutate(spec);
+          }}
+        />
+      )}
+    </>
   );
 }

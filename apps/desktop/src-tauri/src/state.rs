@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,15 +9,16 @@ use nem_core::{
     ContainerRun, ContainerStats, ContainerSummary, DirListing, DiskUsage, DockerEvent,
     EventStoreStatus, EventsPage, EventsQuery, FileContent, HostStats, ImageDetail, ImageSummary,
     ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
-    NetworkSummary, NetworksRemoved, PullResult, RunResult, ServerId, ServerInfo, ServerProfile,
-    TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
+    NetworkSummary, NetworksRemoved, PullResult, RegistryLogin, RunResult, ServerId, ServerInfo,
+    ServerProfile, TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage,
+    VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
-use nem_docker::{ComposeApi, DockerApi, DockerError, Upload};
+use nem_docker::{ComposeApi, DockerApi, DockerError, RegistryAuth, Upload};
 use nem_remote::{HostKeyPolicy, ProbeReport, RemoteHost};
 use nem_secrets::{KeychainStore, MemorySecretStore, SecretKey, SecretStore, SecretString};
 use nem_ssh::{HostKeyCheck, SshAuth};
-use nem_storage::{KnownHostStore, ProfileStore, SqliteStore};
+use nem_storage::{KnownHostStore, ProfileStore, RegistryLoginStore, SqliteStore};
 use serde::Serialize;
 use tokio::io::AsyncWrite;
 use tokio::sync::RwLock;
@@ -130,10 +131,14 @@ impl Backend {
         }
     }
 
-    pub async fn run_container(&self, spec: &ContainerRun) -> Result<RunResult, DockerError> {
+    pub async fn run_container(
+        &self,
+        spec: &ContainerRun,
+        auth: Option<&RegistryAuth>,
+    ) -> Result<RunResult, DockerError> {
         match self {
-            Self::Mock(m) => m.run_container(spec).await,
-            Self::Remote(r) => r.run_container(spec).await,
+            Self::Mock(m) => m.run_container(spec, auth).await,
+            Self::Remote(r) => r.run_container(spec, auth).await,
         }
     }
 
@@ -208,10 +213,21 @@ impl Backend {
         }
     }
 
-    pub async fn pull_image(&self, reference: &str) -> Result<PullResult, DockerError> {
+    pub async fn pull_image(
+        &self,
+        reference: &str,
+        auth: Option<&RegistryAuth>,
+    ) -> Result<PullResult, DockerError> {
         match self {
-            Self::Mock(m) => m.pull_image(reference).await,
-            Self::Remote(r) => r.pull_image(reference).await,
+            Self::Mock(m) => m.pull_image(reference, auth).await,
+            Self::Remote(r) => r.pull_image(reference, auth).await,
+        }
+    }
+
+    pub async fn check_registry_login(&self, auth: &RegistryAuth) -> Result<(), DockerError> {
+        match self {
+            Self::Mock(m) => m.check_registry_login(auth).await,
+            Self::Remote(r) => r.check_registry_login(auth).await,
         }
     }
 
@@ -407,9 +423,9 @@ impl Backend {
     }
 }
 
-/// Saved profiles and their trusted host keys.
-pub trait Store: ProfileStore + KnownHostStore {}
-impl<T: ProfileStore + KnownHostStore> Store for T {}
+/// Saved profiles, their trusted host keys and registry logins.
+pub trait Store: ProfileStore + KnownHostStore + RegistryLoginStore {}
+impl<T: ProfileStore + KnownHostStore + RegistryLoginStore> Store for T {}
 
 /// Which secrets are stored for a server (never the values).
 #[derive(Debug, Default, Serialize)]
@@ -446,6 +462,9 @@ pub struct AppState {
     secrets: Arc<dyn SecretStore>,
     /// Secrets the user chose not to save: kept in memory (zeroized on drop) until the app quits.
     session_secrets: RwLock<HashMap<SecretKey, SecretString>>,
+    /// User names of the registry logins not to save; passwords are in
+    /// `session_secrets`. They win over saved ones.
+    session_registries: RwLock<HashMap<ServerId, BTreeMap<String, String>>>,
     /// Servers that are not in the store (dev test host, demo): read-only.
     builtin: Vec<ServerProfile>,
     builtin_known_hosts: RwLock<HashMap<ServerId, String>>,
@@ -511,6 +530,7 @@ impl AppState {
             store,
             secrets,
             session_secrets: RwLock::default(),
+            session_registries: RwLock::default(),
             builtin,
             builtin_known_hosts: RwLock::default(),
             sample_hosts,
@@ -693,6 +713,120 @@ impl AppState {
                 })?)
             }
         })
+    }
+
+    // ----- registry logins -----
+
+    /// The registries `id`'s pulls log in to, by name.
+    pub async fn registry_logins(&self, id: &ServerId) -> Result<Vec<RegistryLogin>, CommandError> {
+        let login = |saved| {
+            move |(registry, username): (String, String)| {
+                (
+                    registry.clone(),
+                    RegistryLogin {
+                        registry,
+                        username,
+                        saved,
+                    },
+                )
+            }
+        };
+        let mut all: BTreeMap<_, _> = self
+            .store
+            .registry_logins(id)?
+            .into_iter()
+            .map(login(true))
+            .collect();
+        if let Some(session) = self.session_registries.read().await.get(id) {
+            all.extend(session.clone().into_iter().map(login(false)));
+        }
+        Ok(all.into_values().collect())
+    }
+
+    /// The login for the registry of `reference`, if there is one.
+    pub async fn registry_auth(
+        &self,
+        id: &ServerId,
+        reference: &str,
+    ) -> Result<Option<RegistryAuth>, CommandError> {
+        let registry = nem_core::registry_of(reference);
+        let logins = self.registry_logins(id).await?;
+        let Some(login) = logins.into_iter().find(|l| l.registry == registry) else {
+            return Ok(None);
+        };
+        let key = SecretKey::RegistryPassword(id.clone(), registry);
+        // Removed from the keychain by hand: pull without, the registry says
+        // whether that is enough.
+        Ok(self.secret(&key).await?.map(|password| RegistryAuth {
+            registry: login.registry,
+            username: login.username,
+            password,
+        }))
+    }
+
+    /// Checks a login with the registry, through the server, then keeps it.
+    pub async fn registry_login(
+        &self,
+        id: &ServerId,
+        auth: RegistryAuth,
+        save: bool,
+    ) -> Result<RegistryLogin, CommandError> {
+        self.profile(id)?;
+        self.backend(id)
+            .await?
+            .check_registry_login(&auth)
+            .await
+            .map_err(|e| match e {
+                DockerError::Api { message, .. } => {
+                    CommandError::new("registryLoginFailed", message)
+                }
+                e => e.into(),
+            })?;
+
+        let RegistryAuth {
+            registry,
+            username,
+            password,
+        } = auth;
+        let key = SecretKey::RegistryPassword(id.clone(), registry.clone());
+        // Sample servers take any password: not worth a keychain entry.
+        let saved = save && self.secrets.is_persistent() && !self.sample_hosts.contains_key(id);
+        if saved {
+            self.keychain_set(key.clone(), password).await?;
+            self.store.set_registry_login(id, &registry, &username)?;
+            self.forget_session_registry(id, &key, &registry).await;
+        } else {
+            self.keychain_delete(key.clone()).await?;
+            self.store.remove_registry_login(id, &registry)?;
+            self.session_secrets.write().await.insert(key, password);
+            self.session_registries
+                .write()
+                .await
+                .entry(id.clone())
+                .or_default()
+                .insert(registry.clone(), username.clone());
+        }
+        tracing::info!(server = %id, registry, saved, "registry login");
+        Ok(RegistryLogin {
+            registry,
+            username,
+            saved,
+        })
+    }
+
+    pub async fn registry_logout(&self, id: &ServerId, registry: &str) -> Result<(), CommandError> {
+        let key = SecretKey::RegistryPassword(id.clone(), registry.to_owned());
+        self.keychain_delete(key.clone()).await?;
+        self.store.remove_registry_login(id, registry)?;
+        self.forget_session_registry(id, &key, registry).await;
+        Ok(())
+    }
+
+    async fn forget_session_registry(&self, id: &ServerId, key: &SecretKey, registry: &str) {
+        self.session_secrets.write().await.remove(key);
+        if let Some(mine) = self.session_registries.write().await.get_mut(id) {
+            mine.remove(registry);
+        }
     }
 
     // ----- form -----
@@ -884,6 +1018,9 @@ impl AppState {
         ] {
             self.keychain_delete(key.clone()).await?;
             self.session_secrets.write().await.remove(&key);
+        }
+        for login in self.registry_logins(id).await? {
+            self.registry_logout(id, &login.registry).await?;
         }
         self.store.remove(id)?;
         self.terminals.close_server(id);

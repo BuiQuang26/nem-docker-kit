@@ -20,6 +20,8 @@ pub const SERVICE: &str = "lab.nem.dockerkit";
 pub enum SecretKey {
     SshPassword(ServerId),
     KeyPassphrase(ServerId),
+    /// Password or token of a registry login (`host[:port]`).
+    RegistryPassword(ServerId, String),
 }
 
 impl SecretKey {
@@ -28,6 +30,7 @@ impl SecretKey {
         match self {
             Self::SshPassword(id) => format!("{id}/password"),
             Self::KeyPassphrase(id) => format!("{id}/key-passphrase"),
+            Self::RegistryPassword(id, registry) => format!("{id}/registry/{registry}"),
         }
     }
 }

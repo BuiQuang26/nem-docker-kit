@@ -51,6 +51,14 @@ export function isValidImageRef(s: string): boolean {
   return IMAGE_REF.test(s);
 }
 
+/** Registry a reference is pulled from. Same rule as `nem_core::registry_of`. */
+export function registryOf(ref: string): string {
+  const first = ref.includes("/") ? ref.slice(0, ref.indexOf("/")) : "";
+  if (!/[.:A-Z]/.test(first) && first !== "localhost") return "docker.io";
+  const host = first.toLowerCase();
+  return ["index.docker.io", "registry-1.docker.io", "hub.docker.com"].includes(host) ? "docker.io" : host;
+}
+
 /** `nginx` → `nginx:latest`, as the backend does before pulling. */
 export function withDefaultTag(ref: string): string {
   const last = ref.split("/").pop() ?? ref;

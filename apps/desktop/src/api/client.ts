@@ -35,6 +35,7 @@ import type {
   NetworksRemoved,
   ProbeReport,
   PullResult,
+  RegistryLogin,
   RunResult,
   SecretStatus,
   ServerId,
@@ -96,6 +97,13 @@ export const api = {
     call<ImageDetail>("inspect_image", { serverId, image }),
   pullImage: (serverId: ServerId, reference: string) =>
     call<PullResult>("pull_image", { serverId, reference }),
+  registryLogins: (serverId: ServerId) => call<RegistryLogin[]>("list_registry_logins", { serverId }),
+  registryLogin: (
+    serverId: ServerId,
+    login: { registry: string; username: string; password: string; save: boolean },
+  ) => call<RegistryLogin>("registry_login", { serverId, ...login }),
+  registryLogout: (serverId: ServerId, registry: string) =>
+    call<void>("registry_logout", { serverId, registry }),
   removeImage: (serverId: ServerId, image: string, force: boolean) =>
     call<ImagesRemoved>("remove_image", { serverId, image, force }),
   pruneImages: (serverId: ServerId, all: boolean) =>

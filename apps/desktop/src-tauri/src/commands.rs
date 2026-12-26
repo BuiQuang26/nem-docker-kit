@@ -6,11 +6,13 @@ use nem_core::{
     ContainerStats, DirListing, DiskUsage, DockerEvent, EventStoreStatus, EventsPage, EventsQuery,
     ExecTarget, FileContent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
     LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
-    PullResult, RunResult, ServerId, ServerInfo, ServerProfile, VolumeCreate, VolumeDetail,
-    VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose, is_valid_volume_name,
+    PullResult, RegistryLogin, RunResult, ServerId, ServerInfo, ServerProfile, VolumeCreate,
+    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose,
+    is_valid_volume_name, normalize_registry,
 };
-use nem_docker::DockerError;
+use nem_docker::{DockerError, RegistryAuth};
 use nem_remote::ProbeReport;
+use nem_secrets::SecretString;
 use nem_ssh::{AgentKey, PtySize, SshConfigHost};
 use serde::Serialize;
 use tauri::State;
@@ -266,6 +268,36 @@ pub async fn pull_image(
     reference: String,
 ) -> Result<PullResult, CommandError> {
     pull_image_impl(&state, &server_id, &reference).await
+}
+
+#[tauri::command]
+pub async fn list_registry_logins(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+) -> Result<Vec<RegistryLogin>, CommandError> {
+    state.registry_logins(&server_id).await
+}
+
+#[tauri::command]
+pub async fn registry_login(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    registry: String,
+    username: String,
+    password: String,
+    save: bool,
+) -> Result<RegistryLogin, CommandError> {
+    let password = SecretString::new(password);
+    registry_login_impl(&state, &server_id, &registry, &username, password, save).await
+}
+
+#[tauri::command]
+pub async fn registry_logout(
+    state: State<'_, AppState>,
+    server_id: ServerId,
+    registry: String,
+) -> Result<(), CommandError> {
+    state.registry_logout(&server_id, &registry).await
 }
 
 #[tauri::command]
@@ -728,7 +760,34 @@ async fn pull_image_impl(
     state.profile(id)?;
     let reference = reference.trim();
     tracing::info!(server = %id, reference, "pull image");
-    Ok(state.backend(id).await?.pull_image(reference).await?)
+    let backend = state.backend(id).await?;
+    let auth = state.registry_auth(id, reference).await?;
+    Ok(backend.pull_image(reference, auth.as_ref()).await?)
+}
+
+async fn registry_login_impl(
+    state: &AppState,
+    id: &ServerId,
+    registry: &str,
+    username: &str,
+    password: SecretString,
+    save: bool,
+) -> Result<RegistryLogin, CommandError> {
+    let registry = normalize_registry(registry)
+        .ok_or_else(|| CommandError::invalid("registry", "not a registry host"))?;
+    let username = username.trim().to_owned();
+    if username.is_empty() || username.contains(char::is_control) {
+        return Err(CommandError::invalid("username", "user name is required"));
+    }
+    if password.is_empty() {
+        return Err(CommandError::invalid("password", "password is required"));
+    }
+    let auth = RegistryAuth {
+        registry,
+        username,
+        password,
+    };
+    state.registry_login(id, auth, save).await
 }
 
 async fn remove_image_impl(
@@ -1039,7 +1098,9 @@ async fn run_container_impl(
     let spec = clean_run_spec(spec)?;
     // Not the whole spec: variables and commands may hold secrets.
     tracing::info!(server = %id, image = spec.image, name = ?spec.name, "run container");
-    Ok(state.backend(id).await?.run_container(&spec).await?)
+    let backend = state.backend(id).await?;
+    let auth = state.registry_auth(id, &spec.image).await?;
+    Ok(backend.run_container(&spec, auth.as_ref()).await?)
 }
 
 async fn disk_usage_impl(state: &AppState, id: &ServerId) -> Result<DiskUsage, CommandError> {
@@ -1276,6 +1337,109 @@ mod tests {
         assert_eq!(after.len(), images.len() + 1 - 5);
         let overview = server_overview_impl(&state, &id).await.unwrap();
         assert_eq!(overview.info.unwrap().images as usize, after.len());
+    }
+
+    #[tokio::test]
+    async fn registry_logins_on_a_demo_server() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        let image = "ghcr.io/private/app:1";
+        let err = pull_image_impl(&state, &id, image).await.unwrap_err();
+        assert_eq!(err.code, "registryAuth");
+
+        let login = |registry: &'static str, password: &str| {
+            let password = SecretString::new(password.into());
+            registry_login_impl(&state, &id, registry, " me ", password, true)
+        };
+        let err = login("not a host", "x").await.unwrap_err();
+        assert_eq!((err.code, err.field), ("invalid", Some("registry")));
+        assert_eq!(
+            login("ghcr.io", "").await.unwrap_err().field,
+            Some("password")
+        );
+        let err = login("ghcr.io", "wrong").await.unwrap_err();
+        assert_eq!(err.code, "registryLoginFailed");
+        assert!(state.registry_logins(&id).await.unwrap().is_empty());
+
+        // A login elsewhere is not used for this image.
+        login("https://index.docker.io/v1/", "pw").await.unwrap();
+        let err = pull_image_impl(&state, &id, image).await.unwrap_err();
+        assert_eq!(err.code, "registryAuth");
+
+        let made = login("https://GHCR.io/", "pw").await.unwrap();
+        assert_eq!((&*made.registry, &*made.username), ("ghcr.io", "me"));
+        assert!(!made.saved, "sample servers never write to the keychain");
+        pull_image_impl(&state, &id, image).await.unwrap();
+        let other = ServerId::new("prod-db-01");
+        assert!(state.registry_logins(&other).await.unwrap().is_empty());
+
+        state.registry_logout(&id, "ghcr.io").await.unwrap();
+        let left = state.registry_logins(&id).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].registry, "docker.io");
+    }
+
+    /// A private registry on the test host: refused, wrong login, saved
+    /// login, pull, run, delete.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn registry_login_against_local_test_server() {
+        const IMAGE: &str = "127.0.0.1:5055/private/app:1";
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.expect("connect");
+        let backend = state.backend(&id).await.unwrap();
+        // User "tester", password "s3cret"; pushed with a throwaway config.
+        let out = backend_exec(
+            &backend,
+            r#"set -e; docker rm -fv nem-test-registry >/dev/null 2>&1 || true
+docker pull -q alpine:3 >/dev/null
+docker run -d --name nem-test-registry -p 127.0.0.1:5055:5000 \
+  -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=test -e REGISTRY_AUTH_HTPASSWD_PATH=/htpasswd \
+  --entrypoint sh registry:2 -c 'echo "$0" > /htpasswd; exec registry serve /etc/docker/registry/config.yml' 'tester:$2y$05$cV4IxenOqp/Qvf1hKUQE4OERQ9SPVDqMIXvHVcgxSR.mHTQuWnBSu' >/dev/null
+export DOCKER_CONFIG=$(mktemp -d)
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  echo s3cret | docker login -u tester --password-stdin 127.0.0.1:5055 >/dev/null 2>&1 && break; sleep 1
+done
+docker tag alpine:3 127.0.0.1:5055/private/app:1
+docker push -q 127.0.0.1:5055/private/app:1 >/dev/null
+docker rmi 127.0.0.1:5055/private/app:1 >/dev/null
+rm -rf "$DOCKER_CONFIG"; echo ready"#,
+        )
+        .await;
+        assert!(out.trim_end().ends_with("ready"), "{out}");
+
+        let login = |password: &str| {
+            let password = SecretString::new(password.into());
+            registry_login_impl(&state, &id, "127.0.0.1:5055", "tester", password, true)
+        };
+        let refused = pull_image_impl(&state, &id, IMAGE).await.unwrap_err();
+        let wrong = login("nope").await.unwrap_err();
+        let made = login("s3cret").await.unwrap();
+        let pulled = pull_image_impl(&state, &id, IMAGE).await;
+        let _ = remove_image_impl(&state, &id, IMAGE, true).await;
+        let spec = ContainerRun {
+            image: IMAGE.into(),
+            command: vec!["true".into()],
+            auto_remove: true,
+            ..Default::default()
+        };
+        let ran = run_container_impl(&state, &id, spec).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let _ = remove_image_impl(&state, &id, IMAGE, true).await;
+        state.registry_logout(&id, "127.0.0.1:5055").await.unwrap();
+        let after = pull_image_impl(&state, &id, IMAGE).await.unwrap_err();
+        backend_exec(&backend, "docker rm -fv nem-test-registry").await;
+
+        assert_eq!(refused.code, "registryAuth", "{}", refused.message);
+        assert_eq!(wrong.code, "registryLoginFailed", "{}", wrong.message);
+        assert!(made.saved);
+        pulled.unwrap();
+        ran.unwrap();
+        assert_eq!(after.code, "registryAuth", "{}", after.message);
     }
 
     #[tokio::test]

@@ -44,7 +44,7 @@ Managing Docker hosts in production or homelabs usually forces a trade-off betwe
 - **Server Overview**: host OS, kernel, Docker & Compose versions, active transport, resource summary, and container health overview.
 - **Containers**: filter and search, start/stop/restart/pause/unpause/remove, detailed inspection (ports, mounts, environment, networks), **live resource stats**, and **streaming logs**.
 - **Docker Compose**: manage Compose stacks, inspect services, edit `compose.yml` with validation and automatic backups, and run stack lifecycle operations (`up`, `down`, `restart`, `pull`).
-- **Images**: browse, pull, inspect layers/metadata, remove, and prune unused images.
+- **Images**: browse, pull (also from private registries, with logins kept in the OS keychain), inspect layers/metadata, remove, and prune unused images.
 - **Volumes**: list, create, inspect mountpoints and attached containers, remove, and prune unused volumes.
 - **Networks**: list, create (driver, subnet, gateway), connect/disconnect containers, inspect, remove, and prune unused networks.
 - **Events**: follow real-time Docker daemon events or inspect recent time windows with resource/action filters and a detailed event inspector. Optionally install a small recorder container on the server that keeps the latest 1,000 important events in a volume, without the `exec` noise that fills the daemon's own memory.
