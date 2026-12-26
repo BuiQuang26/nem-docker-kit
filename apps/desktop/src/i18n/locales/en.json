@@ -36,6 +36,8 @@
     "connectingTitle": "Connecting to {{name}}…",
     "reconnectingTitle": "Reconnecting to {{name}}…",
     "reconnectingBody": "The SSH connection to {{name}} was interrupted and is reconnecting.",
+    "reconnectingAttempt": "Attempt {{attempt}}",
+    "stopReconnecting": "Stop reconnecting",
     "disconnect": "Disconnect",
     "connecting": "Connecting…",
     "failedTitle": "Could not connect",

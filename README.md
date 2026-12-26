@@ -37,6 +37,7 @@ Managing Docker hosts in production or homelabs usually forces a trade-off betwe
 - **Multi-server workspace** organized into custom groups with connection status indicators and optional **Production** safety badges.
 - **Flexible SSH authentication**: `ssh-agent`, private key files (with or without passphrase), and password auth.
 - **Automatic transport negotiation**: prefers native SSH Unix-socket forwarding (`direct-streamlocal`) and automatically falls back to `docker system dial-stdio` when forwarding is disabled on the server.
+- **Automatic reconnect** when a connection drops, with growing delays, until it is back or you stop it.
 - **Step-by-step connection probe**: test TCP reachability, SSH host key verification, authentication, and Docker Engine access before saving a server.
 
 ### Docker Resource Management

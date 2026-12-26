@@ -36,6 +36,8 @@
     "connectingTitle": "Đang kết nối tới {{name}}…",
     "reconnectingTitle": "Đang nối lại với {{name}}…",
     "reconnectingBody": "Kết nối SSH tới {{name}} bị gián đoạn và đang được thử nối lại.",
+    "reconnectingAttempt": "Lần thử {{attempt}}",
+    "stopReconnecting": "Dừng nối lại",
     "disconnect": "Ngắt kết nối",
     "connecting": "Đang kết nối…",
     "failedTitle": "Không kết nối được",

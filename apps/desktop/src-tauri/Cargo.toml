@@ -33,4 +33,4 @@ tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
 unicode-normalization = "0.1"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }

@@ -4,7 +4,8 @@
 //! (forwarded Unix socket or `docker system dial-stdio`), one-shot commands,
 //! interactive shells on a PTY, and later SFTP.
 //!
-//! Not done yet: ProxyJump, persistent known_hosts, reconnect with backoff.
+//! Not done yet: ProxyJump. Host keys are stored, and dropped sessions opened
+//! again, by the desktop app.
 
 mod auth;
 mod session;

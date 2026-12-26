@@ -8,6 +8,15 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Dropped connections come back by themselves: when the network fails, the
+  server restarts or the computer wakes from sleep, the app tries again after
+  1, 2, 4… up to every 30 seconds, also for servers that are not on screen, and
+  returns to the page you were on. **Stop reconnecting** ends it. It gives up
+  when the login is refused or the host key changed. Terminals end with the old
+  connection; their tabs stay, to be started again.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

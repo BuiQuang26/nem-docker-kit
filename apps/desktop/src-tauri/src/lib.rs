@@ -1,6 +1,7 @@
 mod commands;
 mod error;
 mod form;
+mod reconnect;
 mod state;
 mod terminal;
 mod transfer;
@@ -22,6 +23,18 @@ pub fn run() {
             let state = state::AppState::open(&data_dir, state::Options::from_env())
                 .map_err(|e| format!("cannot open storage: {}", e.message))?;
             app.manage(state);
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<state::AppState>();
+                state
+                    .supervise(|run| {
+                        let handle = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            handle.state::<state::AppState>().reconnect(run).await;
+                        });
+                    })
+                    .await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nem_core::{
     ActiveTransport, AuthMethod, ComposeAction, ComposeCheck, ComposeFile, ComposeProject,
@@ -24,8 +24,12 @@ use tokio::sync::RwLock;
 
 use crate::error::CommandError;
 use crate::form::{ServerInput, new_id};
+use crate::reconnect::{self, Reconnects, Run, worth_retrying};
 use crate::terminal::Terminals;
 use crate::transfer::Transfers;
+
+/// How often dropped SSH sessions are looked for.
+const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What answers Docker calls for a connected server.
 pub enum Backend {
@@ -449,6 +453,8 @@ pub struct AppState {
 
     connections: RwLock<HashMap<ServerId, ConnectionState>>,
     backends: RwLock<HashMap<ServerId, Arc<Backend>>>,
+    /// Lock order: `connections`, then `backends`.
+    reconnects: Reconnects,
     /// Last known container count per server, for the sidebar.
     container_counts: RwLock<HashMap<ServerId, u32>>,
     /// Open terminals (SSH and container shells), closed with their server's connection.
@@ -510,6 +516,7 @@ impl AppState {
             sample_hosts,
             connections: RwLock::new(connections),
             backends: RwLock::new(backends),
+            reconnects: Reconnects::default(),
             container_counts: RwLock::new(counts),
             terminals: Terminals::default(),
             transfers: Transfers::default(),
@@ -909,20 +916,13 @@ impl AppState {
     }
 
     /// The live backend of a connected server. A dropped SSH session is
-    /// detected here and the server marked as failed.
+    /// detected here and starts reconnecting.
     pub async fn backend(&self, id: &ServerId) -> Result<Arc<Backend>, CommandError> {
         let backend = self.backends.read().await.get(id).cloned();
         match backend {
             Some(b) if !b.is_closed() => Ok(b),
-            Some(_) => {
-                self.terminals.close_server(id);
-                self.backends.write().await.remove(id);
-                self.connections.write().await.insert(
-                    id.clone(),
-                    ConnectionState::Failed {
-                        message: "connection lost".into(),
-                    },
-                );
+            Some(b) => {
+                self.connection_lost(id, &b, "SSH session closed").await;
                 Err(CommandError::not_connected(id))
             }
             None => Err(CommandError::not_connected(id)),
@@ -931,43 +931,64 @@ impl AppState {
 
     pub async fn connect(&self, id: &ServerId) -> Result<(), CommandError> {
         let profile = self.profile(id)?;
-        {
+        // Set when this replaces automatic attempts ("Retry" on their screen).
+        let resume = {
             let mut conns = self.connections.write().await;
-            if matches!(conns.get(id), Some(ConnectionState::Connecting)) {
-                return Err(CommandError::busy(id));
-            }
+            let attempt = match conns.get(id) {
+                Some(ConnectionState::Connecting) => return Err(CommandError::busy(id)),
+                Some(ConnectionState::Reconnecting { attempt }) => Some(*attempt),
+                _ => None,
+            };
+            let was_running = self.reconnects.cancel(id);
             conns.insert(id.clone(), ConnectionState::Connecting);
-        }
+            attempt.filter(|_| was_running)
+        };
 
         // `connections` is not locked meanwhile: every screen reads it.
-        match self.open_backend(&profile).await {
+        match self.open_backend(&profile, &mut None).await {
             Ok((backend, state)) => {
                 if let Ok(info) = backend.server_info().await {
                     self.set_container_count(id, info.containers_total).await;
                 }
                 self.drop_backend(id).await;
+                // Both at once, or a drop in between would go unnoticed.
+                let mut conns = self.connections.write().await;
                 self.backends
                     .write()
                     .await
                     .insert(id.clone(), Arc::new(backend));
-                self.connections.write().await.insert(id.clone(), state);
+                conns.insert(id.clone(), state);
                 Ok(())
             }
             Err(e) => {
-                self.connections.write().await.insert(
-                    id.clone(),
-                    ConnectionState::Failed {
-                        message: e.message.clone(),
-                    },
-                );
+                let mut conns = self.connections.write().await;
+                match resume {
+                    // One failed "Retry" must not end the automatic attempts.
+                    Some(attempt) if worth_retrying(&e, 1) => {
+                        // Unless the server was disconnected or deleted meanwhile.
+                        if matches!(conns.get(id), Some(ConnectionState::Connecting)) {
+                            self.start_reconnect(&mut conns, id, attempt + 1);
+                        }
+                    }
+                    _ => {
+                        conns.insert(
+                            id.clone(),
+                            ConnectionState::Failed {
+                                message: e.message.clone(),
+                            },
+                        );
+                    }
+                }
                 Err(e)
             }
         }
     }
 
+    /// `auth` caches the credentials between attempts.
     async fn open_backend(
         &self,
         profile: &ServerProfile,
+        auth: &mut Option<SshAuth>,
     ) -> Result<(Backend, ConnectionState), CommandError> {
         if let Some(mock) = self.sample_hosts.get(&profile.id) {
             return Ok((Backend::Mock(mock.clone()), demo_connected()));
@@ -979,7 +1000,12 @@ impl AppState {
             ));
         }
 
-        let auth = self.auth_for(profile, None, true).await?;
+        let auth = match auth {
+            Some(auth) => auth.clone(),
+            None => auth
+                .insert(self.auth_for(profile, None, true).await?)
+                .clone(),
+        };
         let policy = match self.known_host(&profile.id).await? {
             Some(fp) => HostKeyPolicy::Expect(fp),
             // Saved servers must have a confirmed key; the dev host is
@@ -1009,24 +1035,136 @@ impl AppState {
         Ok((Backend::Remote(host), state))
     }
 
-    /// Drops a backend that stopped answering and marks the server failed,
-    /// so the UI falls back to its offline screen (reconnect, edit).
-    pub async fn connection_lost(&self, id: &ServerId, message: String) {
-        self.terminals.close_server(id);
-        if let Some(b) = self.backends.write().await.remove(id) {
-            b.close().await;
+    /// Drops a backend that stopped answering and starts reconnecting.
+    /// Does nothing if `backend` was replaced or dropped already.
+    pub async fn connection_lost(&self, id: &ServerId, backend: &Arc<Backend>, reason: &str) {
+        {
+            let mut conns = self.connections.write().await;
+            let mut backends = self.backends.write().await;
+            if !backends.get(id).is_some_and(|b| Arc::ptr_eq(b, backend)) {
+                return;
+            }
+            backends.remove(id);
+            // Not while the user is connecting it again by hand.
+            if matches!(conns.get(id), Some(ConnectionState::Connected { .. })) {
+                let attempt = self.reconnects.first_attempt(id);
+                self.start_reconnect(&mut conns, id, attempt);
+            }
         }
-        self.connections
-            .write()
-            .await
-            .insert(id.clone(), ConnectionState::Failed { message });
+        tracing::warn!(server = %id, reason, "connection lost");
+        self.terminals.close_server(id);
+        backend.close().await;
     }
 
+    fn start_reconnect(
+        &self,
+        conns: &mut HashMap<ServerId, ConnectionState>,
+        id: &ServerId,
+        attempt: u32,
+    ) {
+        conns.insert(id.clone(), ConnectionState::Reconnecting { attempt });
+        self.reconnects.start(id, attempt);
+    }
+
+    /// Watches the connections for as long as the app runs: notices dropped
+    /// ones, also of servers that are not on screen, and has each reconnected
+    /// by a task of its own (`spawn` must run [`reconnect`](Self::reconnect)).
+    pub async fn supervise(&self, spawn: impl Fn(Run)) {
+        let Some(mut runs) = self.reconnects.take_runs() else {
+            return;
+        };
+        let mut check = tokio::time::interval(CHECK_INTERVAL);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                Some(run) = runs.recv() => spawn(run),
+                _ = check.tick() => {
+                    let closed: Vec<_> = self
+                        .backends
+                        .read()
+                        .await
+                        .iter()
+                        .filter(|(_, b)| b.is_closed())
+                        .map(|(id, b)| (id.clone(), b.clone()))
+                        .collect();
+                    for (id, backend) in closed {
+                        self.connection_lost(&id, &backend, "SSH session closed").await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Tries to connect a dropped server again, waiting longer each time,
+    /// until it works, cannot work, or the run is cancelled.
+    pub async fn reconnect(&self, mut run: Run) {
+        let id = run.server.clone();
+        // Read once: the keychain may ask the user on every read.
+        let mut auth = None;
+        let mut auth_failures = 0;
+        loop {
+            let attempt = run.attempt;
+            let opened = tokio::select! {
+                _ = &mut run.cancelled => return,
+                opened = async {
+                    tokio::time::sleep(reconnect::delay(attempt)).await;
+                    let profile = self.profile(&id)?;
+                    self.open_backend(&profile, &mut auth).await
+                } => opened,
+            };
+
+            // Cancelling takes this lock too, so the check holds until the
+            // result is in place.
+            let mut conns = self.connections.write().await;
+            if run.is_cancelled() {
+                drop(conns);
+                if let Ok((backend, _)) = opened {
+                    backend.close().await;
+                }
+                return;
+            }
+            match opened {
+                Ok((backend, state)) => {
+                    self.backends
+                        .write()
+                        .await
+                        .insert(id.clone(), Arc::new(backend));
+                    conns.insert(id.clone(), state);
+                    self.reconnects.recovered(&id, attempt);
+                    tracing::info!(server = %id, attempt, "reconnected");
+                    return;
+                }
+                Err(e) => {
+                    auth_failures = if e.code == "sshAuth" {
+                        auth_failures + 1
+                    } else {
+                        0
+                    };
+                    tracing::info!(server = %id, attempt, error = %e.message, "reconnect failed");
+                    if !worth_retrying(&e, auth_failures) {
+                        self.reconnects.cancel(&id);
+                        conns.insert(id.clone(), ConnectionState::Failed { message: e.message });
+                        return;
+                    }
+                    run.attempt += 1;
+                    conns.insert(
+                        id.clone(),
+                        ConnectionState::Reconnecting {
+                            attempt: run.attempt,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Also stops automatic attempts to reconnect.
     pub async fn disconnect(&self, id: &ServerId) {
-        self.connections
-            .write()
-            .await
-            .insert(id.clone(), ConnectionState::Disconnected);
+        {
+            let mut conns = self.connections.write().await;
+            self.reconnects.cancel(id);
+            conns.insert(id.clone(), ConnectionState::Disconnected);
+        }
         self.drop_backend(id).await;
     }
 
@@ -1122,4 +1260,200 @@ fn dev_test_server_profile() -> Option<ServerProfile> {
         production: false,
         allow_sudo: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn supervised(state: AppState) -> Arc<AppState> {
+        let state = Arc::new(state);
+        let s = state.clone();
+        tokio::spawn(async move {
+            s.supervise(|run| {
+                let s = s.clone();
+                tokio::spawn(async move { s.reconnect(run).await });
+            })
+            .await;
+        });
+        state
+    }
+
+    fn demo() -> Arc<AppState> {
+        supervised(AppState::for_tests(Options {
+            demo: true,
+            dev_test_server: false,
+        }))
+    }
+
+    async fn wait_for(state: &AppState, id: &ServerId, want: impl Fn(&ConnectionState) -> bool) {
+        let reached = async {
+            while !want(&state.connection(id).await) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(40), reached)
+            .await
+            .is_err()
+        {
+            panic!("stuck in {:?}", state.connection(id).await);
+        }
+    }
+
+    fn connected(c: &ConnectionState) -> bool {
+        matches!(c, ConnectionState::Connected { .. })
+    }
+
+    /// A saved key-file server at `port`, marked connected with a stand-in
+    /// backend.
+    async fn saved_server(state: &AppState, port: u16, key: &str) -> ServerId {
+        let mut profile = demo_profiles().remove(0);
+        profile.id = ServerId::new("saved");
+        profile.host = "127.0.0.1".into();
+        profile.port = port;
+        profile.auth = AuthMethod::KeyFile { path: key.into() };
+        let id = profile.id.clone();
+        state.store.insert(profile).unwrap();
+        state.backends.write().await.insert(
+            id.clone(),
+            Arc::new(Backend::Mock(MockDocker::sample_api_host())),
+        );
+        state
+            .connections
+            .write()
+            .await
+            .insert(id.clone(), demo_connected());
+        id
+    }
+
+    #[test]
+    fn delays_grow_up_to_a_limit() {
+        let secs: Vec<_> = (1..=7).map(|n| reconnect::delay(n).as_secs()).collect();
+        assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30]);
+        assert_eq!(reconnect::delay(u32::MAX).as_secs(), 30);
+    }
+
+    #[test]
+    fn only_passing_failures_are_retried() {
+        let e = |code| CommandError::new(code, "");
+        assert!(worth_retrying(&e("sshUnreachable"), 0));
+        assert!(worth_retrying(&e("dockerUnavailable"), 0));
+        assert!(worth_retrying(&e("sshAuth"), 1));
+        assert!(!worth_retrying(&e("sshAuth"), 2));
+        for code in ["hostKeyChanged", "hostKeyUnknown", "passwordRequired"] {
+            assert!(!worth_retrying(&e(code), 0), "{code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_comes_back() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        let old = state.backend(&id).await.unwrap();
+        state.connection_lost(&id, &old, "test").await;
+        assert_eq!(
+            state.connection(&id).await,
+            ConnectionState::Reconnecting { attempt: 1 }
+        );
+        assert_eq!(state.backend(&id).await.err().unwrap().code, "notConnected");
+        wait_for(&state, &id, connected).await;
+
+        // A late report about the old connection leaves the new one alone.
+        state.connection_lost(&id, &old, "late").await;
+        assert!(connected(&state.connection(&id).await));
+
+        // Dropping again right away keeps counting.
+        let new = state.backend(&id).await.unwrap();
+        state.connection_lost(&id, &new, "test").await;
+        assert_eq!(
+            state.connection(&id).await,
+            ConnectionState::Reconnecting { attempt: 2 }
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnecting_stops_the_attempts() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        let backend = state.backend(&id).await.unwrap();
+        state.connection_lost(&id, &backend, "test").await;
+        state.disconnect(&id).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(state.connection(&id).await, ConnectionState::Disconnected);
+        assert!(state.backends.read().await.get(&id).is_none());
+    }
+
+    #[tokio::test]
+    async fn unreachable_servers_are_retried_even_after_a_manual_retry() {
+        let state = supervised(AppState::for_tests(Options::default()));
+        let id = saved_server(&state, 1, "/nonexistent").await; // port 1: refused
+        state.trust_host_key(&id, "SHA256:whatever").await.unwrap();
+        let backend = state.backend(&id).await.unwrap();
+        state.connection_lost(&id, &backend, "test").await;
+        let retrying = |n| move |c: &ConnectionState| matches!(c, ConnectionState::Reconnecting { attempt } if *attempt >= n);
+        wait_for(&state, &id, retrying(2)).await;
+        let err = state.connect(&id).await.unwrap_err();
+        assert_eq!(err.code, "sshUnreachable");
+        wait_for(&state, &id, retrying(3)).await;
+        state.delete(&id).await.unwrap();
+        assert_eq!(state.connection(&id).await, ConnectionState::Disconnected);
+    }
+
+    /// Cuts and restores the network with a TCP proxy in front of the host.
+    #[tokio::test]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn reconnects_to_local_test_server_after_a_network_drop() {
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::watch;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (up, link) = watch::channel(true);
+        tokio::spawn(async move {
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let mut link = link.clone();
+                if !*link.borrow_and_update() {
+                    continue; // hangs up at once
+                }
+                tokio::spawn(async move {
+                    let mut server = TcpStream::connect("127.0.0.1:2222").await.unwrap();
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
+                        _ = link.changed() => {}
+                    }
+                });
+            }
+        });
+
+        let state = supervised(AppState::for_tests(Options::default()));
+        let key = dev_test_server_profile().expect("test server key").auth;
+        let AuthMethod::KeyFile { path } = key else {
+            unreachable!()
+        };
+        let id = saved_server(&state, port, &path).await;
+        let fingerprint = state.connect(&id).await.unwrap_err().host_key.unwrap();
+        state.trust_host_key(&id, &fingerprint).await.unwrap();
+        state.connect(&id).await.unwrap();
+
+        // Nothing calls the backend: the supervisor must notice by itself.
+        up.send(false).unwrap();
+        wait_for(
+            &state,
+            &id,
+            |c| matches!(c, ConnectionState::Reconnecting { attempt } if *attempt >= 2),
+        )
+        .await;
+        up.send(true).unwrap();
+        wait_for(&state, &id, connected).await;
+        let backend = state.backend(&id).await.unwrap();
+        backend.list_containers(true).await.unwrap();
+
+        // A changed host key ends the attempts.
+        state.trust_host_key(&id, "SHA256:wrong").await.unwrap();
+        up.send(false).unwrap();
+        wait_for(&state, &id, |c| !connected(c)).await;
+        up.send(true).unwrap();
+        wait_for(&state, &id, |c| matches!(c, ConnectionState::Failed { .. })).await;
+    }
 }

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "./api/client";
 import { MAX_TERMINALS_PER_SERVER, type ExecOptions } from "./api/terminal";
 import type {
+  ConnectionState,
   CommandError,
   ComposeProject,
   ServerId,
@@ -200,8 +201,8 @@ export function App() {
   const servers = useQuery({
     queryKey: ["servers"],
     queryFn: api.listServers,
-    // Local read; keeps the sidebar's status dots in step with the overview.
-    refetchInterval: 30_000,
+    // Local read; tells when a connection drops, is retried or comes back.
+    refetchInterval: 3_000,
   });
   const serverId =
     (selected && servers.data?.some((s) => s.profile.id === selected) ? selected : null) ??
@@ -212,8 +213,8 @@ export function App() {
     queryKey: ["overview", serverId],
     queryFn: () => api.serverOverview(serverId!),
     enabled: serverId != null,
-    // Re-check a connected server now and then, so a host that went away
-    // drops back to the offline screen (reconnect, edit) on its own.
+    // Re-check a connected server now and then: a host that went away without
+    // closing the SSH session is noticed here first, and reconnected.
     refetchInterval: (q) => (q.state.data?.connection.state === "connected" ? 30_000 : false),
   });
   const connected = overview.data?.connection.state === "connected";
@@ -270,6 +271,17 @@ export function App() {
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [groups.data, serverId, knownStacks]);
 
+  // The server list is polled; when it says the connection changed (dropped,
+  // next attempt, back again), reload what is on screen.
+  const listedConn = servers.data?.find((s) => s.profile.id === serverId)?.connection;
+  const connKey = listedConn && connectionKey(listedConn);
+  useEffect(() => {
+    if (!connKey || !serverId) return;
+    const shown = queryClient.getQueryData<ServerOverview>(["overview", serverId]);
+    if (!shown || connectionKey(shown.connection) === connKey) return;
+    void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "servers" });
+  }, [connKey, serverId, queryClient]);
+
   const refreshAll = () => queryClient.invalidateQueries();
   const connect = useMutation({
     mutationFn: (id: ServerId) => api.connectServer(id),
@@ -278,7 +290,12 @@ export function App() {
   });
   const disconnect = useMutation({
     mutationFn: (id: ServerId) => api.disconnectServer(id),
-    onMutate: (id) => closeTerminal(id),
+    onMutate: (id) => {
+      closeTerminal(id);
+      // A failed "Retry" from before must not show on the offline screen.
+      connect.reset();
+      trustAndConnect.reset();
+    },
     onSettled: refreshAll,
   });
   const trustAndConnect = useMutation({
@@ -454,6 +471,7 @@ export function App() {
               onTrust={(fingerprint) =>
                 trustAndConnect.mutate({ id: overview.data.profile.id, fingerprint })
               }
+              onStop={() => disconnect.mutate(overview.data.profile.id)}
               onEdit={() => setDialog({ mode: "edit", profile: overview.data.profile })}
             />
           ) : tab === "overview" && overview.data ? (
@@ -694,6 +712,7 @@ function OfflinePanel({
   error,
   onConnect,
   onTrust,
+  onStop,
   onEdit,
 }: {
   overview: ServerOverview;
@@ -701,12 +720,16 @@ function OfflinePanel({
   error: unknown;
   onConnect: () => void;
   onTrust: (fingerprint: string) => void;
+  /** Stops the automatic attempts to reconnect. */
+  onStop: () => void;
   onEdit: () => void;
 }) {
   const { t } = useTranslation();
   const conn = overview.connection;
   const e = error as Partial<CommandError> | null;
-  const failed = !connecting && (error != null || conn.state === "failed");
+  // A failed "Retry" does not end the automatic attempts.
+  const failed =
+    !connecting && conn.state !== "reconnecting" && (error != null || conn.state === "failed");
   const detail = e?.message ?? (conn.state === "failed" ? conn.message : undefined);
 
   // A saved server whose host key was never confirmed: show it and ask.
@@ -752,7 +775,10 @@ function OfflinePanel({
           {detail && <p className="mono faint">{detail}</p>}
         </>
       ) : conn.state === "reconnecting" ? (
-        <p>{t("server.reconnectingBody", { name: overview.profile.name })}</p>
+        <>
+          <p>{t("server.reconnectingBody", { name: overview.profile.name })}</p>
+          <p className="faint">{t("server.reconnectingAttempt", { attempt: conn.attempt })}</p>
+        </>
       ) : conn.state === "connecting" ? null : (
         <p>{t("server.offlineBody", { name: overview.profile.name })}</p>
       )}
@@ -760,6 +786,11 @@ function OfflinePanel({
         {!overview.builtin && (
           <button className="btn" type="button" onClick={onEdit}>
             {t("server.editServer")}
+          </button>
+        )}
+        {conn.state === "reconnecting" && (
+          <button className="btn" type="button" onClick={onStop} disabled={connecting}>
+            {t("server.stopReconnecting")}
           </button>
         )}
         <button
@@ -777,6 +808,11 @@ function OfflinePanel({
       </p>
     </div>
   );
+}
+
+/** Changes whenever the offline screen or the data on screen must. */
+function connectionKey(c: ConnectionState): string {
+  return c.state === "reconnecting" ? `${c.state} ${c.attempt}` : c.state;
 }
 
 function listedOverview(item: ServerListItem): ServerOverview {

@@ -666,13 +666,13 @@ async fn server_overview_impl(
                     (Some(info), backend.host_key_verified())
                 }
                 Ok(Err(DockerError::Transport(message))) => {
-                    state.connection_lost(id, message).await;
+                    state.connection_lost(id, &backend, &message).await;
                     (None, None)
                 }
                 Ok(Err(e)) => return Err(e.into()),
                 Err(_) => {
                     state
-                        .connection_lost(id, "the server stopped responding".into())
+                        .connection_lost(id, &backend, "the server stopped responding")
                         .await;
                     (None, None)
                 }
