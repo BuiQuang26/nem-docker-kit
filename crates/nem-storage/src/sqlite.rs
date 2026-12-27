@@ -9,10 +9,10 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nem_core::{ServerId, ServerProfile};
+use nem_core::{PortForward, ServerId, ServerProfile};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{KnownHostStore, ProfileStore, RegistryLoginStore, StorageError};
+use crate::{ForwardStore, KnownHostStore, ProfileStore, RegistryLoginStore, StorageError};
 
 /// Index `i` upgrades the schema from version `i` to `i + 1`.
 const MIGRATIONS: &[&str] = &[
@@ -34,6 +34,11 @@ const MIGRATIONS: &[&str] = &[
          registry  TEXT NOT NULL,
          username  TEXT NOT NULL,
          PRIMARY KEY (server_id, registry)
+     );",
+    // 3: port forwards, as JSON like the profiles.
+    "CREATE TABLE port_forwards (
+         id      INTEGER PRIMARY KEY,
+         forward TEXT NOT NULL
      );",
 ];
 
@@ -302,6 +307,42 @@ impl RegistryLoginStore for SqliteStore {
                 "DELETE FROM registry_logins WHERE server_id = ?1 AND registry = ?2",
                 params![id.as_str(), registry],
             )
+            .map(drop)
+            .map_err(|e| unavailable(&e))
+    }
+}
+
+impl ForwardStore for SqliteStore {
+    fn forwards(&self) -> Result<Vec<PortForward>, StorageError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT forward FROM port_forwards ORDER BY id")
+            .map_err(|e| unavailable(&e))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| unavailable(&e))?;
+        rows.map(|r| {
+            serde_json::from_str(&r.map_err(|e| unavailable(&e))?)
+                .map_err(|e| StorageError::Unavailable(format!("corrupt port forward: {e}")))
+        })
+        .collect()
+    }
+
+    fn put_forward(&self, forward: &PortForward) -> Result<(), StorageError> {
+        let json = serde_json::to_string(forward).map_err(|e| unavailable(&e))?;
+        self.conn()?
+            .execute(
+                "INSERT INTO port_forwards (id, forward) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET forward = ?2",
+                params![forward.id, json],
+            )
+            .map(drop)
+            .map_err(|e| unavailable(&e))
+    }
+
+    fn remove_forward(&self, id: u32) -> Result<(), StorageError> {
+        self.conn()?
+            .execute("DELETE FROM port_forwards WHERE id = ?1", [id])
             .map(drop)
             .map_err(|e| unavailable(&e))
     }

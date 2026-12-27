@@ -3618,3 +3618,31 @@ fieldset.ipam legend {
   display: grid;
   gap: 6px;
 }
+
+/* ---------- port forwarding ---------- */
+
+.main-scroll[hidden] {
+  display: none;
+}
+.forwards {
+  padding-top: 20px;
+}
+.danger-text {
+  color: var(--danger-text);
+}
+.forward-kind {
+  font-family: var(--font-ui);
+}
+.t .forward-target {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* The error says what to do: never cut it short. */
+.t .forward-state {
+  white-space: normal;
+}
+.grid-forward {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: 2fr 1fr;
+}

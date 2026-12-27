@@ -256,7 +256,16 @@
     "terminalLimit": "Too many terminals open on this server (at most 4).",
     "terminalClosed": "This terminal session has ended.",
     "registryAuth": "The registry requires a login.",
-    "noEventStore": "This server has no event recorder."
+    "noEventStore": "This server has no event recorder.",
+    "portInUse": "Another program on this computer is using this port.",
+    "portDenied": "The system does not allow opening this port. Choose 1024 or higher.",
+    "portFailed": "Could not open this port.",
+    "forwardDenied": "The SSH server does not allow forwarding to this address (AllowTcpForwarding or PermitOpen in sshd_config).",
+    "forwardTarget": "The server could not connect to the target. Check that the service is running on that port.",
+    "forwardContainer": "The container is not running or has no network address.",
+    "forwardStalled": "A connection was cut because its program stopped reading for too long.",
+    "forwardDemo": "Demo servers have nothing to connect to.",
+    "forwardNotFound": "This port forward was deleted."
   },
   "registry": {
     "add": "Add registry",
@@ -280,6 +289,55 @@
     "invalid": "Enter only the registry host, such as ghcr.io or registry.example.com:5000.",
     "failed": "Could not log in: {{message}}",
     "note": "Only used to pull or run images on this server. The password is sent to Docker on the server for each pull and not stored there. Compose still uses the server's own docker login. A read-only token is best."
+  },
+  "forwards": {
+    "title": "Port forwarding",
+    "intro": "Open ports on this computer that lead to services only a server can reach, over its SSH connection.",
+    "add": "Add port forward",
+    "editTitle": "Edit port forward",
+    "submit": "Add",
+    "noneTitle": "No port forwards yet",
+    "none": "For example, use a database in a container as if it ran on this computer, without publishing its port.",
+    "note": "Only this computer can use these ports (127.0.0.1). They open when the server connects and close when it disconnects. Anyone using this computer can reach the services behind them.",
+    "cols": {
+      "local": "On this computer",
+      "target": "Target on the server",
+      "server": "Server",
+      "state": "Status",
+      "toggle": "Turn on or off"
+    },
+    "state": {
+      "off": "Off",
+      "waiting": "Waiting for the server",
+      "listening": "Open",
+      "failed": "Could not open the port"
+    },
+    "connections_one": "{{count}} connection",
+    "connections_other": "{{count}} connections",
+    "copy": "Copy {{address}}",
+    "turnOn": "Turn on",
+    "turnOff": "Turn off",
+    "turnOnOf": "Turn on {{address}}",
+    "turnOffOf": "Turn off {{address}}",
+    "serverOffline": "The server is not connected: this is saved, and the port opens when it connects.",
+    "targetKind": "Connect to",
+    "kinds": {
+      "container": "Container",
+      "host": "Other address"
+    },
+    "kindHelp": {
+      "container": "A port inside the container; it need not be published. Works with Docker on Linux. Rootless Docker needs a published port and “Other address”.",
+      "host": "As the server sees it: 127.0.0.1 is the server itself, or name another machine on its network."
+    },
+    "container": "Container",
+    "containerName": "Container name",
+    "host": "Host",
+    "targetPort": "Target port",
+    "localPort": "Port on this computer",
+    "connectTo": "Programs on this computer connect to {{address}}.",
+    "clash": "Another port forward that is on uses port {{port}} too. Only one can be open at a time.",
+    "hostInvalid": "Enter only a host name or IP address, without http:// or a port.",
+    "containerInvalid": "Not a valid container name."
   },
   "comingSoon": {
     "title": "In progress",

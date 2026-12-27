@@ -2,7 +2,7 @@
 //!
 //! One [`SshSession`] per server carries many channels: the Docker API
 //! (forwarded Unix socket or `docker system dial-stdio`), one-shot commands,
-//! interactive shells on a PTY, and later SFTP.
+//! interactive shells on a PTY, forwarded ports, and later SFTP.
 //!
 //! Not done yet: ProxyJump. Host keys are stored, and dropped sessions opened
 //! again, by the desktop app.
@@ -11,6 +11,7 @@ mod auth;
 mod session;
 mod shell;
 mod ssh_config;
+mod tunnel;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,6 +24,7 @@ pub use auth::{AgentKey, key_permission_warning, list_agent_keys};
 pub use session::{ExecOutput, SshSession, SshStream};
 pub use shell::{PtySize, ShellEvent, ShellReader, ShellWriter};
 pub use ssh_config::{SshConfigHost, parse_ssh_config, read_user_ssh_config};
+pub use tunnel::{Tunnel, TunnelEnd, reset};
 
 /// Where to open an SSH session, derived from a [`ServerProfile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +162,11 @@ pub enum SshError {
     HostKeyUnknown { host: String, fingerprint: String },
     #[error("cannot open channel: {0}")]
     Channel(String),
+    /// `AllowTcpForwarding no` or `PermitOpen` in the server's sshd_config.
+    #[error("the SSH server does not allow forwarding to {0}")]
+    ForwardDenied(String),
+    #[error("the server cannot reach {0}")]
+    ForwardTarget(String),
     #[error("SSH protocol error: {0}")]
     Protocol(String),
     #[error("not implemented yet: {0}")]

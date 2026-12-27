@@ -10,6 +10,13 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ### Added
 
+- Port forwarding, from the sidebar or the Command Palette: ports on this
+  computer (`127.0.0.1` only) that lead through a server's SSH connection to a
+  container's port, published or not, or to any address the server can reach.
+  They are saved, open when the server connects and stay open while it
+  reconnects. The page shows their connections and why one failed. A program
+  that stops reading for 10 seconds while data keeps coming is cut off, as it
+  would hold up everything else on that server's connection.
 - Registry logins: pull and run private images from Docker Hub, GHCR or any
   other registry. Log in from the Images screen, or straight from a pull that
   was refused, which is then tried again. Logins belong to one server and are

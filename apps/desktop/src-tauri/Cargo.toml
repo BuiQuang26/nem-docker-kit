@@ -29,8 +29,8 @@ nem-storage.workspace = true
 nem-secrets.workspace = true
 nem-ssh.workspace = true
 nem-remote.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

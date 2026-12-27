@@ -40,6 +40,8 @@ import type {
   ServerInfo,
   ProbeReport,
   PullResult,
+  PortForward,
+  PortForwardView,
   RegistryLogin,
   RunResult,
   ServerInput,
@@ -613,6 +615,22 @@ function pruneImages(id: string, all: boolean): ImagesRemoved {
     return !gone;
   });
   return out;
+}
+
+let forwards: PortForward[] = [];
+
+/** Local port 9999 is "taken"; port 1 of any target refuses. */
+function forwardView(f: PortForward): PortForwardView {
+  const conn = connections[f.serverId]?.state;
+  const up = conn === "connected" || conn === "reconnecting";
+  const state = !f.enabled ? "off" : !up ? "waiting" : f.localPort === 9999 ? "failed" : "listening";
+  const error =
+    state === "failed"
+      ? { code: "portInUse", message: "address already in use" }
+      : state === "listening" && f.target.port === 1
+        ? { code: "forwardTarget", message: "the server cannot reach it" }
+        : null;
+  return { ...f, state, connections: state === "listening" && !error ? f.id % 3 : 0, error };
 }
 
 /** Registry logins per server; any works but the password "wrong". */
@@ -1615,6 +1633,27 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       }
       return hostStats(p.id) as T;
     }
+    case "list_port_forwards":
+      return forwards.map(forwardView) as T;
+    case "save_port_forward": {
+      const input = args as unknown as Omit<PortForward, "id"> & { id: number | null };
+      if (input.target.kind === "host" && !/^[\w.:-]+$/.test(input.target.host))
+        throw fail("invalid", "not a valid target", { field: "host" });
+      const old = forwards.find((f) => f.id === input.id);
+      const next = {
+        ...input,
+        id: old?.id ?? Math.max(0, ...forwards.map((f) => f.id)) + 1,
+        enabled: old?.enabled ?? true,
+      };
+      forwards = old ? forwards.map((f) => (f === old ? next : f)) : [...forwards, next];
+      return undefined as T;
+    }
+    case "enable_port_forward":
+      forwards = forwards.map((f) => (f.id === args!.id ? { ...f, enabled: args!.enabled as boolean } : f));
+      return undefined as T;
+    case "delete_port_forward":
+      forwards = forwards.filter((f) => f.id !== args!.id);
+      return undefined as T;
     case "list_registry_logins":
     case "registry_login":
     case "registry_logout":

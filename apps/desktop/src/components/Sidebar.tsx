@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { ServerId, ServerListItem } from "../api/types";
 import { LANGUAGES } from "../i18n";
 import { BrandLogo } from "./BrandLogo";
+import { useForwards } from "./ForwardsView";
 import { Icon } from "./Icon";
 import { Select } from "./Select";
 import { ConnectionDot } from "./Status";
@@ -13,10 +14,14 @@ interface Props {
   onSelect: (id: ServerId) => void;
   onAdd: () => void;
   onSearch: () => void;
+  /** The Port forwarding page is shown, instead of a server. */
+  forwardsShown: boolean;
+  onForwards: () => void;
 }
 
-export function Sidebar({ servers, selectedId, onSelect, onAdd, onSearch }: Props) {
+export function Sidebar({ servers, selectedId, onSelect, onAdd, onSearch, forwardsShown, onForwards }: Props) {
   const { t, i18n } = useTranslation();
+  const openForwards = useForwards().data?.filter((f) => f.state === "listening").length ?? 0;
 
   // Keep the order groups first appear in (profiles are stored in user order).
   const groups = new Map<string, ServerListItem[]>();
@@ -68,7 +73,7 @@ export function Sidebar({ servers, selectedId, onSelect, onAdd, onSearch }: Prop
                 key={s.profile.id}
                 type="button"
                 className="server-item"
-                aria-current={s.profile.id === selectedId}
+                aria-current={!forwardsShown && s.profile.id === selectedId}
                 onClick={() => onSelect(s.profile.id)}
               >
                 <ConnectionDot connection={s.connection} />
@@ -86,9 +91,9 @@ export function Sidebar({ servers, selectedId, onSelect, onAdd, onSearch }: Prop
       </button>
 
       <div className="sidebar-footer">
-        <button type="button" className="server-item" disabled title={t("comingSoon.short")}>
+        <button type="button" className="server-item" aria-current={forwardsShown} onClick={onForwards}>
           <span>{t("sidebar.portForwards")}</span>
-          <span className="soon">{t("comingSoon.badge")}</span>
+          {openForwards > 0 && <span className="meta">{openForwards}</span>}
         </button>
         <button type="button" className="server-item" disabled title={t("comingSoon.short")}>
           <span>{t("sidebar.audit")}</span>

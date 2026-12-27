@@ -51,6 +51,7 @@ interface Props {
   onExec: (c: { id: string; name: string }) => void;
   onNewTerminalTab: () => void;
   onRun: () => void;
+  onForwards: () => void;
 }
 
 type GroupKey =
@@ -84,6 +85,7 @@ type PaletteAction =
   | { kind: "exec"; id: string; name: string }
   | { kind: "newTerminalTab" }
   | { kind: "run" }
+  | { kind: "forwards" }
   | { kind: "language"; code: string };
 
 interface PaletteItem {
@@ -208,6 +210,7 @@ export function CommandPalette({
   onExec,
   onNewTerminalTab,
   onRun,
+  onForwards,
 }: Props) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "vi";
@@ -396,6 +399,17 @@ export function CommandPalette({
         keywords: "add new server ssh them",
         defaultVisible: true,
         action: { kind: "addServer" },
+      }),
+    );
+
+    items.push(
+      makeItem({
+        id: "action:forwards",
+        group: "actions",
+        title: t("sidebar.portForwards"),
+        keywords: "port forward tunnel ssh local chuyen tiep cong",
+        defaultVisible: true,
+        action: { kind: "forwards" },
       }),
     );
 
@@ -631,6 +645,9 @@ export function CommandPalette({
         break;
       case "run":
         onRun();
+        break;
+      case "forwards":
+        onForwards();
         break;
       case "language":
         void i18n.changeLanguage(a.code);

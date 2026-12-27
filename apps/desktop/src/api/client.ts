@@ -22,6 +22,7 @@ import type {
   EventsPage,
   EventsQuery,
   FileContent,
+  ForwardTarget,
   HostStats,
   ImageDetail,
   ImageSummary,
@@ -33,6 +34,7 @@ import type {
   NetworkDetail,
   NetworkSummary,
   NetworksRemoved,
+  PortForwardView,
   ProbeReport,
   PullResult,
   RegistryLogin,
@@ -104,6 +106,16 @@ export const api = {
   ) => call<RegistryLogin>("registry_login", { serverId, ...login }),
   registryLogout: (serverId: ServerId, registry: string) =>
     call<void>("registry_logout", { serverId, registry }),
+  listPortForwards: () => call<PortForwardView[]>("list_port_forwards"),
+  savePortForward: (forward: {
+    id: number | null;
+    serverId: ServerId;
+    localPort: number;
+    target: ForwardTarget;
+  }) => call<void>("save_port_forward", forward),
+  enablePortForward: (id: number, enabled: boolean) =>
+    call<void>("enable_port_forward", { id, enabled }),
+  deletePortForward: (id: number) => call<void>("delete_port_forward", { id }),
   removeImage: (serverId: ServerId, image: string, force: boolean) =>
     call<ImagesRemoved>("remove_image", { serverId, image, force }),
   pruneImages: (serverId: ServerId, all: boolean) =>

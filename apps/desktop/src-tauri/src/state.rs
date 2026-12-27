@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -6,25 +7,26 @@ use std::time::{Duration, Instant};
 use nem_core::{
     ActiveTransport, AuthMethod, ComposeAction, ComposeCheck, ComposeFile, ComposeProject,
     ComposeRun, ComposeSave, ComposeSaved, ConnectionState, ContainerAction, ContainerDetail,
-    ContainerRun, ContainerStats, ContainerSummary, DirListing, DiskUsage, DockerEvent,
-    EventStoreStatus, EventsPage, EventsQuery, FileContent, HostStats, ImageDetail, ImageSummary,
-    ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail,
-    NetworkSummary, NetworksRemoved, PullResult, RegistryLogin, RunResult, ServerId, ServerInfo,
-    ServerProfile, TransportPreference, VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage,
-    VolumesRemoved,
+    ContainerRun, ContainerState, ContainerStats, ContainerSummary, DirListing, DiskUsage,
+    DockerEvent, EventStoreStatus, EventsPage, EventsQuery, FileContent, ForwardTarget, HostStats,
+    ImageDetail, ImageSummary, ImagesRemoved, LogLine, LogsQuery, NetworkConnect, NetworkCreate,
+    NetworkDetail, NetworkSummary, NetworksRemoved, PortForward, PullResult, RegistryLogin,
+    RunResult, ServerId, ServerInfo, ServerProfile, TransportPreference, VolumeCreate,
+    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved,
 };
 use nem_docker::mock::MockDocker;
 use nem_docker::{ComposeApi, DockerApi, DockerError, RegistryAuth, Upload};
 use nem_remote::{HostKeyPolicy, ProbeReport, RemoteHost};
 use nem_secrets::{KeychainStore, MemorySecretStore, SecretKey, SecretStore, SecretString};
-use nem_ssh::{HostKeyCheck, SshAuth};
-use nem_storage::{KnownHostStore, ProfileStore, RegistryLoginStore, SqliteStore};
+use nem_ssh::{HostKeyCheck, SshAuth, Tunnel};
+use nem_storage::{ForwardStore, KnownHostStore, ProfileStore, RegistryLoginStore, SqliteStore};
 use serde::Serialize;
 use tokio::io::AsyncWrite;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::error::CommandError;
 use crate::form::{ServerInput, new_id};
+use crate::forward::{Backends, ForwardView, Forwards};
 use crate::reconnect::{self, Reconnects, Run, worth_retrying};
 use crate::terminal::Terminals;
 use crate::transfer::Transfers;
@@ -409,6 +411,33 @@ impl Backend {
         }
     }
 
+    /// Has the server connect to `target` for a program on this computer.
+    pub(crate) async fn open_tunnel(
+        &self,
+        target: &ForwardTarget,
+        from: SocketAddr,
+    ) -> Result<Tunnel, CommandError> {
+        let Self::Remote(remote) = self else {
+            return Err(CommandError::new(
+                "forwardDemo",
+                "demo servers have nothing to forward to",
+            ));
+        };
+        let host = match target {
+            ForwardTarget::Host { host, .. } => host.clone(),
+            // Looked up every time: after a restart another container may
+            // have the address.
+            ForwardTarget::Container { name, .. } => {
+                container_host(&remote.inspect_container(name).await?)?
+            }
+        };
+        remote
+            .session()
+            .open_tunnel(&host, target.port(), from)
+            .await
+            .map_err(|e| nem_remote::RemoteError::from(e).into())
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         match self {
             Self::Mock(_) => false,
@@ -423,9 +452,31 @@ impl Backend {
     }
 }
 
-/// Saved profiles, their trusted host keys and registry logins.
-pub trait Store: ProfileStore + KnownHostStore + RegistryLoginStore {}
-impl<T: ProfileStore + KnownHostStore + RegistryLoginStore> Store for T {}
+/// Where the server reaches a container's ports, published or not.
+fn container_host(c: &ContainerDetail) -> Result<String, CommandError> {
+    if c.state != ContainerState::Running {
+        return Err(CommandError::new(
+            "forwardContainer",
+            format!("container {} is not running", c.name),
+        ));
+    }
+    let ip = c
+        .networks
+        .iter()
+        .find_map(|n| n.ip.clone().filter(|ip| !ip.is_empty()));
+    match ip {
+        Some(ip) => Ok(ip),
+        None if c.networks.iter().any(|n| n.name == "host") => Ok("127.0.0.1".into()),
+        None => Err(CommandError::new(
+            "forwardContainer",
+            format!("container {} has no address on a Docker network", c.name),
+        )),
+    }
+}
+
+/// Saved profiles, their trusted host keys, registry logins and port forwards.
+pub trait Store: ProfileStore + KnownHostStore + RegistryLoginStore + ForwardStore {}
+impl<T: ProfileStore + KnownHostStore + RegistryLoginStore + ForwardStore> Store for T {}
 
 /// Which secrets are stored for a server (never the values).
 #[derive(Debug, Default, Serialize)]
@@ -471,9 +522,12 @@ pub struct AppState {
     sample_hosts: HashMap<ServerId, MockDocker>,
 
     connections: RwLock<HashMap<ServerId, ConnectionState>>,
-    backends: RwLock<HashMap<ServerId, Arc<Backend>>>,
+    backends: Backends,
     /// Lock order: `connections`, then `backends`.
     reconnects: Reconnects,
+    /// Open local ports. Taken before `connections`; held while a forward is
+    /// changed, so that changes apply one at a time.
+    forwards: Mutex<Forwards>,
     /// Last known container count per server, for the sidebar.
     container_counts: RwLock<HashMap<ServerId, u32>>,
     /// Open terminals (SSH and container shells), closed with their server's connection.
@@ -535,8 +589,9 @@ impl AppState {
             builtin_known_hosts: RwLock::default(),
             sample_hosts,
             connections: RwLock::new(connections),
-            backends: RwLock::new(backends),
+            backends: Arc::new(RwLock::new(backends)),
             reconnects: Reconnects::default(),
+            forwards: Mutex::default(),
             container_counts: RwLock::new(counts),
             terminals: Terminals::default(),
             transfers: Transfers::default(),
@@ -829,6 +884,112 @@ impl AppState {
         }
     }
 
+    // ----- port forwards -----
+
+    /// The forwards of all known servers.
+    pub async fn port_forwards(&self) -> Result<Vec<ForwardView>, CommandError> {
+        let known: Vec<_> = self.profiles()?.into_iter().map(|p| p.id).collect();
+        let active = self.forwards.lock().await;
+        Ok(self
+            .store
+            .forwards()?
+            .into_iter()
+            .filter(|f| known.contains(&f.server_id))
+            .map(|f| active.view(f))
+            .collect())
+    }
+
+    /// Adds a forward (`id: None`) or changes one, and opens its port if the
+    /// server is connected.
+    pub async fn save_port_forward(
+        &self,
+        id: Option<u32>,
+        server: &ServerId,
+        local_port: u16,
+        target: ForwardTarget,
+    ) -> Result<(), CommandError> {
+        self.profile(server)?;
+        if local_port == 0 {
+            return Err(CommandError::invalid("localPort", "expected 1 to 65535"));
+        }
+        let target = target
+            .normalized()
+            .map_err(|field| CommandError::invalid(field, "not a valid target"))?;
+
+        let mut active = self.forwards.lock().await;
+        let all = self.store.forwards()?;
+        let old = match id {
+            Some(id) => Some(self.port_forward(id)?),
+            None => None,
+        };
+        let forward = PortForward {
+            id: id.unwrap_or_else(|| all.iter().map(|f| f.id).max().unwrap_or(0) + 1),
+            server_id: server.clone(),
+            local_port,
+            target,
+            // Saving one that is off to fix it leaves it off.
+            enabled: old.as_ref().is_none_or(|f| f.enabled),
+        };
+        self.store.put_forward(&forward)?;
+        active.stop(forward.id).await;
+        self.apply_forwards(&mut active, server).await
+    }
+
+    pub async fn enable_port_forward(&self, id: u32, enabled: bool) -> Result<(), CommandError> {
+        let mut active = self.forwards.lock().await;
+        let mut forward = self.port_forward(id)?;
+        forward.enabled = enabled;
+        self.store.put_forward(&forward)?;
+        // Also when turning on: another try at a port that was taken.
+        active.stop(id).await;
+        self.apply_forwards(&mut active, &forward.server_id).await
+    }
+
+    pub async fn delete_port_forward(&self, id: u32) -> Result<(), CommandError> {
+        let mut active = self.forwards.lock().await;
+        self.store.remove_forward(id)?;
+        active.stop(id).await;
+        Ok(())
+    }
+
+    fn port_forward(&self, id: u32) -> Result<PortForward, CommandError> {
+        self.store
+            .forwards()?
+            .into_iter()
+            .find(|f| f.id == id)
+            .ok_or_else(|| CommandError::new("forwardNotFound", format!("no port forward {id}")))
+    }
+
+    /// Opens or closes a server's ports after its connection changed.
+    async fn sync_forwards(&self, id: &ServerId) {
+        let mut active = self.forwards.lock().await;
+        if let Err(e) = self.apply_forwards(&mut active, id).await {
+            tracing::warn!(server = %id, error = %e.message, "cannot read port forwards");
+        }
+    }
+
+    async fn apply_forwards(
+        &self,
+        active: &mut Forwards,
+        id: &ServerId,
+    ) -> Result<(), CommandError> {
+        match self.connection(id).await {
+            ConnectionState::Connected { .. } => {
+                for f in self.store.forwards()? {
+                    if f.server_id == *id && f.enabled {
+                        active.start(&f, &self.backends).await;
+                    }
+                }
+            }
+            // Open ports stay open: the server may be back in a moment.
+            ConnectionState::Connecting | ConnectionState::Reconnecting { .. } => {}
+            ConnectionState::Disconnected | ConnectionState::Failed { .. } => {
+                active.stop_server(id).await;
+            }
+        }
+        Ok(())
+    }
+
     // ----- form -----
 
     /// "Test connection": run every step without keeping the connection.
@@ -1022,6 +1183,11 @@ impl AppState {
         for login in self.registry_logins(id).await? {
             self.registry_logout(id, &login.registry).await?;
         }
+        for forward in self.store.forwards()? {
+            if forward.server_id == *id {
+                self.store.remove_forward(forward.id)?;
+            }
+        }
         self.store.remove(id)?;
         self.terminals.close_server(id);
         self.connections.write().await.remove(id);
@@ -1067,6 +1233,12 @@ impl AppState {
     }
 
     pub async fn connect(&self, id: &ServerId) -> Result<(), CommandError> {
+        let result = self.connect_now(id).await;
+        self.sync_forwards(id).await;
+        result
+    }
+
+    async fn connect_now(&self, id: &ServerId) -> Result<(), CommandError> {
         let profile = self.profile(id)?;
         // Set when this replaces automatic attempts ("Retry" on their screen).
         let resume = {
@@ -1234,7 +1406,13 @@ impl AppState {
 
     /// Tries to connect a dropped server again, waiting longer each time,
     /// until it works, cannot work, or the run is cancelled.
-    pub async fn reconnect(&self, mut run: Run) {
+    pub async fn reconnect(&self, run: Run) {
+        let id = run.server.clone();
+        self.retry(run).await;
+        self.sync_forwards(&id).await;
+    }
+
+    async fn retry(&self, mut run: Run) {
         let id = run.server.clone();
         // Read once: the keychain may ask the user on every read.
         let mut auth = None;
@@ -1302,6 +1480,7 @@ impl AppState {
             self.reconnects.cancel(id);
             conns.insert(id.clone(), ConnectionState::Disconnected);
         }
+        self.sync_forwards(id).await;
         self.drop_backend(id).await;
     }
 
@@ -1401,7 +1580,11 @@ fn dev_test_server_profile() -> Option<ServerProfile> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
     use super::*;
+    use crate::forward::ForwardState;
 
     fn supervised(state: AppState) -> Arc<AppState> {
         let state = Arc::new(state);
@@ -1540,7 +1723,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs the local test host (dev/test-server/up.sh)"]
     async fn reconnects_to_local_test_server_after_a_network_drop() {
-        use tokio::net::{TcpListener, TcpStream};
         use tokio::sync::watch;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1592,5 +1774,211 @@ mod tests {
         wait_for(&state, &id, |c| !connected(c)).await;
         up.send(true).unwrap();
         wait_for(&state, &id, |c| matches!(c, ConnectionState::Failed { .. })).await;
+    }
+
+    fn on_server(port: u16) -> ForwardTarget {
+        ForwardTarget::Host {
+            host: "127.0.0.1".into(),
+            port,
+        }
+    }
+
+    async fn free_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    async fn only_forward(state: &AppState) -> ForwardView {
+        let mut all = state.port_forwards().await.unwrap();
+        assert_eq!(all.len(), 1);
+        all.remove(0)
+    }
+
+    /// Sends `request` to a local port and reads until the other side closes.
+    async fn ask(port: u16, request: &[u8]) -> std::io::Result<Vec<u8>> {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await?;
+        s.write_all(request).await?;
+        s.shutdown().await?;
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await?;
+        Ok(out)
+    }
+
+    #[tokio::test]
+    async fn forwards_follow_their_server() {
+        let state = demo();
+        let id = ServerId::new("prod-api-01");
+        // On all addresses, which 127.0.0.1 alone does not clash with on macOS.
+        let taken = TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let save = |fw, port, target| state.save_port_forward(fw, &id, port, target);
+
+        let err = save(None, 0, on_server(80)).await.unwrap_err();
+        assert_eq!(err.field, Some("localPort"));
+        let err = save(None, port, on_server(0)).await.unwrap_err();
+        assert_eq!(err.field, Some("targetPort"));
+
+        save(None, port, on_server(80)).await.unwrap();
+        let f = only_forward(&state).await;
+        assert_eq!(f.state, ForwardState::Failed);
+        assert_eq!(f.error.unwrap().code, "portInUse");
+
+        // Free again: turning it on once more tries again.
+        drop(taken);
+        let fw = f.forward.id;
+        state.enable_port_forward(fw, true).await.unwrap();
+        assert_eq!(only_forward(&state).await.state, ForwardState::Listening);
+        assert!(ask(port, b"x").await.is_err());
+        let error = only_forward(&state).await.error.unwrap();
+        assert_eq!(error.code, "forwardDemo");
+
+        // A new port replaces the old one.
+        let port2 = free_port().await;
+        save(Some(fw), port2, on_server(80)).await.unwrap();
+        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+        TcpStream::connect(("127.0.0.1", port2)).await.unwrap();
+
+        // Kept through a drop, closed by disconnecting.
+        let backend = state.backend(&id).await.unwrap();
+        state.connection_lost(&id, &backend, "test").await;
+        assert_eq!(only_forward(&state).await.state, ForwardState::Listening);
+        state.disconnect(&id).await;
+        assert_eq!(only_forward(&state).await.state, ForwardState::Waiting);
+        assert!(TcpStream::connect(("127.0.0.1", port2)).await.is_err());
+
+        state.connect(&id).await.unwrap();
+        assert_eq!(only_forward(&state).await.state, ForwardState::Listening);
+        state.enable_port_forward(fw, false).await.unwrap();
+        assert_eq!(only_forward(&state).await.state, ForwardState::Off);
+        state.delete_port_forward(fw).await.unwrap();
+        assert!(state.port_forwards().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_server_deletes_its_forwards() {
+        let state = AppState::for_tests(Options::default());
+        let id = saved_server(&state, 1, "/nonexistent").await;
+        let port = free_port().await;
+        state
+            .save_port_forward(None, &id, port, on_server(80))
+            .await
+            .unwrap();
+        state.delete(&id).await.unwrap();
+        assert!(state.store.forwards().unwrap().is_empty());
+        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the local test host (dev/test-server/up.sh)"]
+    async fn port_forwards_against_local_test_server() {
+        let state = AppState::for_tests(Options {
+            demo: false,
+            dev_test_server: true,
+        });
+        let id = ServerId::new(DEV_SERVER_ID);
+        state.connect(&id).await.unwrap();
+        let port = free_port().await;
+        state
+            .save_port_forward(None, &id, port, on_server(8080))
+            .await
+            .unwrap();
+        let fw = only_forward(&state).await.forward.id;
+        let to = |target| state.save_port_forward(Some(fw), &id, port, target);
+
+        // A published port. The program half-closes first, the answer comes.
+        let http = b"GET / HTTP/1.0\r\n\r\n";
+        let page = ask(port, http).await.unwrap();
+        assert!(page.starts_with(b"HTTP/1.1 200"));
+        let many = (0..20).map(|_| tokio::spawn(ask(port, http)));
+        for one in many.collect::<Vec<_>>() {
+            assert_eq!(one.await.unwrap().unwrap().len(), page.len());
+        }
+
+        // A port the container does not publish.
+        to(ForwardTarget::Container {
+            name: "shop-api-cache-1".into(),
+            port: 6379,
+        })
+        .await
+        .unwrap();
+        assert_eq!(ask(port, b"PING\r\n").await.unwrap(), b"+PONG\r\n");
+
+        for (target, code) in [
+            (on_server(1), "forwardTarget"),
+            (
+                ForwardTarget::Container {
+                    name: "backup-nightly".into(),
+                    port: 80,
+                },
+                "forwardContainer",
+            ),
+            (
+                ForwardTarget::Container {
+                    name: "nope".into(),
+                    port: 80,
+                },
+                "dockerNotFound",
+            ),
+        ] {
+            to(target).await.unwrap();
+            assert!(ask(port, b"x").await.is_err());
+            assert_eq!(only_forward(&state).await.error.unwrap().code, code);
+        }
+
+        // Large copies arrive whole, both ways.
+        let backend = state.backend(&id).await.unwrap();
+        let Backend::Remote(remote) = &*backend else {
+            unreachable!()
+        };
+        let serve = |cmd: &'static str| async move {
+            let cmd = format!("timeout 60 sh -c '{cmd}' >/dev/null 2>&1 & sleep 0.5");
+            remote.session().exec(&cmd).await.unwrap();
+        };
+        to(on_server(19998)).await.unwrap();
+        serve("nc -l -p 19998 -e cat").await;
+        let sent: Vec<u8> = (0..20_000_000u32).map(|n| (n / 7) as u8).collect();
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut r, mut w) = s.split();
+        let mut back = Vec::new();
+        let (read, wrote) = tokio::join!(r.read_to_end(&mut back), async {
+            w.write_all(&sent).await?;
+            w.shutdown().await
+        });
+        wrote.unwrap();
+        read.unwrap();
+        assert!(back == sent, "{} of {} bytes", back.len(), sent.len());
+
+        // A program that stops reading is cut off; the session goes on.
+        to(on_server(19999)).await.unwrap();
+        serve("yes | nc -l -p 19999").await;
+        let mut stuck = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let started = Instant::now();
+        let mut slowest = Duration::ZERO;
+        while only_forward(&state).await.error.is_none() {
+            assert!(started.elapsed() < Duration::from_secs(30), "not cut");
+            let asked = Instant::now();
+            backend.server_info().await.unwrap();
+            slowest = slowest.max(asked.elapsed());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let f = only_forward(&state).await;
+        assert_eq!(f.error.unwrap().code, "forwardStalled");
+        assert!(slowest < Duration::from_secs(12), "{slowest:?}");
+        println!(
+            "cut after {:?}, slowest call {slowest:?}",
+            started.elapsed()
+        );
+        assert!(stuck.read_to_end(&mut Vec::new()).await.is_err());
+        backend.server_info().await.unwrap();
+
+        // Turning it off ends open connections.
+        to(on_server(8080)).await.unwrap();
+        let mut open = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(only_forward(&state).await.connections, 1);
+        state.enable_port_forward(fw, false).await.unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(2), open.read(&mut [0; 8])).await;
+        assert!(!matches!(ended.unwrap(), Ok(n) if n > 0));
+        state.disconnect(&id).await;
     }
 }

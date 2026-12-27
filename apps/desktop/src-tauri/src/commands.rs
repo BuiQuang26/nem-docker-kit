@@ -4,10 +4,10 @@ use nem_core::{
     ComposeAction, ComposeCheck, ComposeFile, ComposeProject, ComposeRun, ComposeSave,
     ComposeSaved, ConnectionState, ContainerAction, ContainerDetail, ContainerGroup, ContainerRun,
     ContainerStats, DirListing, DiskUsage, DockerEvent, EventStoreStatus, EventsPage, EventsQuery,
-    ExecTarget, FileContent, HostStats, ImageDetail, ImageSummary, ImagesRemoved, LogLine,
-    LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary, NetworksRemoved,
-    PullResult, RegistryLogin, RunResult, ServerId, ServerInfo, ServerProfile, VolumeCreate,
-    VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose,
+    ExecTarget, FileContent, ForwardTarget, HostStats, ImageDetail, ImageSummary, ImagesRemoved,
+    LogLine, LogsQuery, NetworkConnect, NetworkCreate, NetworkDetail, NetworkSummary,
+    NetworksRemoved, PullResult, RegistryLogin, RunResult, ServerId, ServerInfo, ServerProfile,
+    VolumeCreate, VolumeDetail, VolumeSummary, VolumeUsage, VolumesRemoved, group_by_compose,
     is_valid_volume_name, normalize_registry,
 };
 use nem_docker::{DockerError, RegistryAuth};
@@ -20,6 +20,7 @@ use tauri::ipc::Channel;
 
 use crate::error::CommandError;
 use crate::form::ServerInput;
+use crate::forward::ForwardView;
 use crate::state::{AppState, SecretStatus};
 use crate::terminal::TerminalEvent;
 
@@ -298,6 +299,40 @@ pub async fn registry_logout(
     registry: String,
 ) -> Result<(), CommandError> {
     state.registry_logout(&server_id, &registry).await
+}
+
+#[tauri::command]
+pub async fn list_port_forwards(
+    state: State<'_, AppState>,
+) -> Result<Vec<ForwardView>, CommandError> {
+    state.port_forwards().await
+}
+
+#[tauri::command]
+pub async fn save_port_forward(
+    state: State<'_, AppState>,
+    id: Option<u32>,
+    server_id: ServerId,
+    local_port: u16,
+    target: ForwardTarget,
+) -> Result<(), CommandError> {
+    state
+        .save_port_forward(id, &server_id, local_port, target)
+        .await
+}
+
+#[tauri::command]
+pub async fn enable_port_forward(
+    state: State<'_, AppState>,
+    id: u32,
+    enabled: bool,
+) -> Result<(), CommandError> {
+    state.enable_port_forward(id, enabled).await
+}
+
+#[tauri::command]
+pub async fn delete_port_forward(state: State<'_, AppState>, id: u32) -> Result<(), CommandError> {
+    state.delete_port_forward(id).await
 }
 
 #[tauri::command]

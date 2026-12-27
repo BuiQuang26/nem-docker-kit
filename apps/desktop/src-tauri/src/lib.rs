@@ -1,6 +1,7 @@
 mod commands;
 mod error;
 mod form;
+mod forward;
 mod reconnect;
 mod state;
 mod terminal;
@@ -85,6 +86,10 @@ pub fn run() {
             commands::check_compose_file,
             commands::save_compose_file,
             commands::run_compose,
+            commands::list_port_forwards,
+            commands::save_port_forward,
+            commands::enable_port_forward,
+            commands::delete_port_forward,
             commands::connect_server,
             commands::disconnect_server,
             commands::test_connection,

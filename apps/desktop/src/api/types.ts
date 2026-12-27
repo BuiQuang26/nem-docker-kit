@@ -672,3 +672,26 @@ export interface RegistryLogin {
   /** In the OS keychain; otherwise only until the app quits. */
   saved: boolean;
 }
+
+/** `host` is as the server sees it; `name` is a container's. */
+export type ForwardTarget =
+  | { kind: "host"; host: string; port: number }
+  | { kind: "container"; name: string; port: number };
+
+/** A port on this computer that leads through a server's SSH connection. */
+export interface PortForward {
+  id: number;
+  serverId: ServerId;
+  localPort: number;
+  target: ForwardTarget;
+  enabled: boolean;
+}
+
+export interface PortForwardView extends PortForward {
+  /** `waiting`: enabled, but the server is not connected. */
+  state: "off" | "waiting" | "listening" | "failed";
+  /** Connections open right now. */
+  connections: number;
+  /** Why the port is not open, or what went wrong with the latest connection. */
+  error: { code: string; message: string } | null;
+}

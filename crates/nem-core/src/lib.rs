@@ -9,6 +9,7 @@ pub mod container;
 pub mod detail;
 pub mod exec;
 pub mod files;
+pub mod forward;
 pub mod host;
 pub mod image;
 pub mod network;
@@ -33,6 +34,7 @@ pub use detail::{
 };
 pub use exec::ExecTarget;
 pub use files::{DirListing, FileContent, FileEntry, FileKind, is_valid_file_name, sort_entries};
+pub use forward::{ForwardTarget, PortForward};
 pub use host::{
     DiskPart, DiskUsage, DockerEvent, EventStoreState, EventStoreStatus, EventsPage, EventsQuery,
     FsUsage, HostStats, ImageSummary,

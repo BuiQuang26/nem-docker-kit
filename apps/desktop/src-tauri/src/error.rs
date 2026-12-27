@@ -127,6 +127,8 @@ impl From<nem_remote::RemoteError> for CommandError {
                 host_key = Some(fingerprint.clone());
                 "hostKeyUnknown"
             }
+            R::Ssh(S::ForwardDenied(_)) => "forwardDenied",
+            R::Ssh(S::ForwardTarget(_)) => "forwardTarget",
             R::Ssh(S::NotImplemented(_)) | R::NotImplemented(_) => "notImplemented",
             R::Ssh(_) => "ssh",
             R::Docker(_) | R::NoTransport { .. } => "dockerUnavailable",

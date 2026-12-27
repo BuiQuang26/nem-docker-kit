@@ -51,6 +51,7 @@ Managing Docker hosts in production or homelabs usually forces a trade-off betwe
 - **Run a container**: a `docker run` form with ports, volumes and folders, environment variables, network, restart policy, command and resource limits. It pulls a missing image first, suggests the ports and volumes the image declares, warns about ports already in use, and can work in the background.
 - **Container terminal**: open a shell in a running container (`docker exec`) from its page, its row menu, or the Command Palette, with an optional shell and user. It goes through the Docker Engine API, so the server needs no extra tools, and shares the terminal panel with SSH shells.
 - **Container files**: browse a container's folders, preview text files, download files or whole folders, and upload files, with progress and cancel. It uses the Docker archive API (`docker cp`), so stopped containers work too.
+- **Port forwarding**: open a port on your computer that leads to a container's port, published or not, or to any address the server can reach, over the app's SSH connection. Forwards are saved, open when their server connects, survive a reconnect, and only listen on `127.0.0.1`.
 - **SSH terminal**: multi-tab interactive `xterm-256color` shells (up to 4 per server) docked under the current view (`Ctrl+\`` or Command Palette), reusing the app's SSH connection with search, maximize, font zoom, and background persistence while you browse other servers and screens.
 
 ### Productivity
@@ -222,7 +223,7 @@ Planned features (some appear as *Coming soon* placeholders in the UI):
 - [x] Container terminal (`docker exec`)
 - [x] Run Container wizard
 - [x] Container file browser
-- [ ] SSH port forwarding manager
+- [x] SSH port forwarding manager
 - [ ] Operation / activity audit log
 - [ ] Application settings & preferences
 - [ ] Linux desktop support (native keyring integration & packaging)

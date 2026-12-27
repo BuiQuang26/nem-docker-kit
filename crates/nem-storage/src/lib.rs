@@ -11,7 +11,7 @@ use std::sync::RwLock;
 
 pub use sqlite::SqliteStore;
 
-use nem_core::{ServerId, ServerProfile};
+use nem_core::{PortForward, ServerId, ServerProfile};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -52,12 +52,21 @@ pub trait RegistryLoginStore: Send + Sync {
     fn remove_registry_login(&self, id: &ServerId, registry: &str) -> Result<(), StorageError>;
 }
 
+/// Port forwards of all servers, by id.
+pub trait ForwardStore: Send + Sync {
+    fn forwards(&self) -> Result<Vec<PortForward>, StorageError>;
+    /// Adds it, or replaces the one with the same id.
+    fn put_forward(&self, forward: &PortForward) -> Result<(), StorageError>;
+    fn remove_forward(&self, id: u32) -> Result<(), StorageError>;
+}
+
 /// In-memory store, keeps insertion order.
 #[derive(Debug, Default)]
 pub struct MemoryProfileStore {
     profiles: RwLock<Vec<ServerProfile>>,
     known_hosts: RwLock<HashMap<ServerId, String>>,
     registry_logins: RwLock<HashMap<ServerId, BTreeMap<String, String>>>,
+    forwards: RwLock<BTreeMap<u32, PortForward>>,
 }
 
 impl MemoryProfileStore {
@@ -66,6 +75,7 @@ impl MemoryProfileStore {
             profiles: RwLock::new(profiles),
             known_hosts: RwLock::default(),
             registry_logins: RwLock::default(),
+            forwards: RwLock::default(),
         }
     }
 
@@ -174,10 +184,30 @@ impl RegistryLoginStore for MemoryProfileStore {
     }
 }
 
+impl ForwardStore for MemoryProfileStore {
+    fn forwards(&self) -> Result<Vec<PortForward>, StorageError> {
+        let all = self.forwards.read().map_err(Self::lock_err)?;
+        Ok(all.values().cloned().collect())
+    }
+
+    fn put_forward(&self, forward: &PortForward) -> Result<(), StorageError> {
+        self.forwards
+            .write()
+            .map_err(Self::lock_err)?
+            .insert(forward.id, forward.clone());
+        Ok(())
+    }
+
+    fn remove_forward(&self, id: u32) -> Result<(), StorageError> {
+        self.forwards.write().map_err(Self::lock_err)?.remove(&id);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nem_core::{AuthMethod, TransportPreference};
+    use nem_core::{AuthMethod, ForwardTarget, TransportPreference};
 
     fn profile(id: &str) -> ServerProfile {
         ServerProfile {
@@ -236,7 +266,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn crud<S: ProfileStore + KnownHostStore + RegistryLoginStore>(store: &S) {
+    fn crud<S: ProfileStore + KnownHostStore + RegistryLoginStore + ForwardStore>(store: &S) {
+        let forward = |id, local_port| PortForward {
+            id,
+            server_id: ServerId::new("built-in"),
+            local_port,
+            target: ForwardTarget::Host {
+                host: "127.0.0.1".into(),
+                port: 5432,
+            },
+            enabled: true,
+        };
+        store.put_forward(&forward(2, 1000)).unwrap();
+        store.put_forward(&forward(1, 1001)).unwrap();
+        store.put_forward(&forward(2, 1002)).unwrap();
+        assert_eq!(
+            store.forwards().unwrap(),
+            [forward(1, 1001), forward(2, 1002)]
+        );
+        store.remove_forward(1).unwrap();
+        assert_eq!(store.forwards().unwrap(), [forward(2, 1002)]);
+
         let id = ServerId::new("built-in");
         store.set_registry_login(&id, "ghcr.io", "old").unwrap();
         store.set_registry_login(&id, "ghcr.io", "me").unwrap();

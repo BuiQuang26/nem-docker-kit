@@ -20,6 +20,7 @@ import { ContainerDetailView } from "./components/ContainerDetail";
 import { ContainersView } from "./components/ContainersView";
 import { EventsView } from "./components/EventsView";
 import { ExecDialog } from "./components/ExecDialog";
+import { ForwardsView } from "./components/ForwardsView";
 import { ImageDetailView } from "./components/ImageDetail";
 import { ImagesView } from "./components/ImagesView";
 import { NetworkDetailView } from "./components/NetworkDetail";
@@ -69,7 +70,10 @@ export function App() {
   const [openNetwork, setOpenNetwork] = useState<string | null>(null);
   /** Compose project opened from the Compose list (by name). */
   const [openStack, setOpenStack] = useState<string | null>(null);
+  /** The Port forwarding page, which covers all servers, is shown. */
+  const [forwardsShown, setForwardsShown] = useState(false);
   const setTab = (next: Tab) => {
+    setForwardsShown(false);
     setTabState(next);
     setOpenContainer(null);
     setOpenImage(null);
@@ -309,6 +313,7 @@ export function App() {
 
   const selectServer = (id: ServerId) => {
     setSelected(id);
+    setForwardsShown(false);
     setOpenContainer(null);
     setOpenImage(null);
     setOpenVolume(null);
@@ -354,7 +359,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
-        if (!serverId || !connected) return;
+        if (!serverId || !connected || forwardsShown) return;
         if (document.querySelector("dialog[open]")) return;
         e.preventDefault();
         toggleTerminal(serverId);
@@ -362,10 +367,12 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [serverId, connected, toggleTerminal]);
+  }, [serverId, connected, forwardsShown, toggleTerminal]);
   const terminalsFull = (currentTerminal?.tabs.length ?? 0) >= MAX_TERMINALS_PER_SERVER;
   const openExec = (c: { id: string; name: string }, options?: ExecOptions) => {
-    if (serverId) addTerminalTab(serverId, { ...options, container: c.id, name: c.name });
+    if (!serverId) return;
+    setForwardsShown(false);
+    addTerminalTab(serverId, { ...options, container: c.id, name: c.name });
   };
   const listed = serverList.find((s) => s.profile.id === serverId);
   const openRun = (image = "") => {
@@ -402,9 +409,14 @@ export function App() {
         onSelect={selectServer}
         onAdd={() => setDialog({ mode: "add" })}
         onSearch={() => setPaletteOpen(true)}
+        forwardsShown={forwardsShown}
+        onForwards={() => setForwardsShown(true)}
       />
       <main className="main">
-        {header && !inDetail && (
+        {forwardsShown && (
+          <ForwardsView servers={serverList} serverId={serverId} onSelectServer={selectServer} />
+        )}
+        {header && !inDetail && !forwardsShown && (
           <ServerHeader
             overview={header}
             onDisconnect={() => disconnect.mutate(header.profile.id)}
@@ -421,7 +433,7 @@ export function App() {
             onRun={() => openRun()}
           />
         )}
-        {overview.data && connected && !inDetail && (
+        {overview.data && connected && !inDetail && !forwardsShown && (
           <ResourceTabs active={tab} onChange={setTab} counts={counts} />
         )}
         {runForm && (
@@ -441,7 +453,7 @@ export function App() {
             }}
           />
         )}
-        <div className="main-scroll">
+        <div className="main-scroll" hidden={forwardsShown}>
           {servers.isLoading || overview.isLoading ? (
             <p className="empty">{t("loading")}</p>
           ) : servers.error || overview.error ? (
@@ -636,7 +648,7 @@ export function App() {
                 address={`${p.user}@${p.host}:${p.port}`}
                 production={p.production}
                 connected={isConnected}
-                active={entry.shown && entry.id === serverId && isConnected}
+                active={entry.shown && entry.id === serverId && isConnected && !forwardsShown}
                 tabs={entry.tabs}
                 activeTabKey={entry.activeTabKey}
                 onSelectTab={(tabKey) => selectTerminalTab(entry.id, tabKey)}
@@ -658,7 +670,7 @@ export function App() {
           stacks={stackList}
           volumes={volumes.data}
           networks={networks.data}
-          terminalShown={Boolean(currentTerminal?.shown && connected)}
+          terminalShown={Boolean(currentTerminal?.shown && connected && !forwardsShown)}
           terminalCount={currentTerminal?.tabs.length ?? 0}
           onClose={() => setPaletteOpen(false)}
           onSelectServer={selectServer}
@@ -673,13 +685,19 @@ export function App() {
           onConnect={(id) => connect.mutate(id)}
           onDisconnect={(id) => disconnect.mutate(id)}
           onToggleTerminal={() => {
-            if (serverId) toggleTerminal(serverId);
+            if (!serverId) return;
+            // From the Port forwarding page, one that is open only needs showing.
+            if (!(forwardsShown && currentTerminal?.shown)) toggleTerminal(serverId);
+            setForwardsShown(false);
           }}
           onExec={openExec}
           onRun={() => openRun()}
           onNewTerminalTab={() => {
-            if (serverId) addTerminalTab(serverId);
+            if (!serverId) return;
+            setForwardsShown(false);
+            addTerminalTab(serverId);
           }}
+          onForwards={() => setForwardsShown(true)}
         />
       )}
       {execDialog && (

@@ -256,7 +256,16 @@
     "terminalLimit": "Đang mở quá nhiều terminal trên server này (tối đa 4).",
     "terminalClosed": "Phiên terminal này đã kết thúc.",
     "registryAuth": "Registry yêu cầu đăng nhập.",
-    "noEventStore": "Server này chưa có bộ ghi sự kiện."
+    "noEventStore": "Server này chưa có bộ ghi sự kiện.",
+    "portInUse": "Cổng này đang được ứng dụng khác trên máy dùng.",
+    "portDenied": "Hệ điều hành không cho mở cổng này. Hãy chọn cổng từ 1024 trở lên.",
+    "portFailed": "Không mở được cổng này trên máy.",
+    "forwardDenied": "SSH server không cho forward tới địa chỉ này (AllowTcpForwarding hoặc PermitOpen trong sshd_config).",
+    "forwardTarget": "Server không kết nối được tới đích. Kiểm tra dịch vụ có đang chạy đúng cổng không.",
+    "forwardContainer": "Container không chạy hoặc không có địa chỉ mạng.",
+    "forwardStalled": "Đã ngắt một kết nối vì ứng dụng ngừng đọc dữ liệu quá lâu.",
+    "forwardDemo": "Server mẫu không có gì để nối tới.",
+    "forwardNotFound": "Port forward này đã bị xoá."
   },
   "registry": {
     "add": "Thêm registry",
@@ -280,6 +289,55 @@
     "invalid": "Chỉ nhập tên miền của registry, ví dụ ghcr.io hoặc registry.example.com:5000.",
     "failed": "Không đăng nhập được: {{message}}",
     "note": "Chỉ dùng khi pull hoặc chạy image trên server này. Mật khẩu được gửi cho Docker trên server khi pull, không lưu ở đó. Compose vẫn dùng docker login trên server. Nên dùng token chỉ có quyền đọc."
+  },
+  "forwards": {
+    "title": "Port forwarding",
+    "intro": "Mở cổng trên máy này để vào dịch vụ mà chỉ server mới tới được, qua kết nối SSH đang có.",
+    "add": "Thêm port forward",
+    "editTitle": "Sửa port forward",
+    "submit": "Thêm",
+    "noneTitle": "Chưa có port forward nào",
+    "none": "Ví dụ: vào database trong container như thể nó chạy trên máy này, không cần publish cổng ra ngoài.",
+    "note": "Chỉ máy này dùng được các cổng này (127.0.0.1). Cổng tự mở khi server kết nối và đóng khi ngắt kết nối. Ai dùng máy này cũng vào được dịch vụ phía sau.",
+    "cols": {
+      "local": "Trên máy này",
+      "target": "Đích trên server",
+      "server": "Server",
+      "state": "Trạng thái",
+      "toggle": "Bật hoặc tắt"
+    },
+    "state": {
+      "off": "Đang tắt",
+      "waiting": "Chờ server kết nối",
+      "listening": "Đang mở",
+      "failed": "Không mở được cổng"
+    },
+    "connections_one": "{{count}} kết nối",
+    "connections_other": "{{count}} kết nối",
+    "copy": "Copy {{address}}",
+    "turnOn": "Bật",
+    "turnOff": "Tắt",
+    "turnOnOf": "Bật {{address}}",
+    "turnOffOf": "Tắt {{address}}",
+    "serverOffline": "Server chưa kết nối: lưu được, cổng sẽ mở khi server kết nối.",
+    "targetKind": "Nối tới",
+    "kinds": {
+      "container": "Container",
+      "host": "Địa chỉ khác"
+    },
+    "kindHelp": {
+      "container": "Cổng bên trong container, không cần publish. Dùng được với Docker chạy trên Linux; Docker rootless thì cần cổng đã publish và chọn “Địa chỉ khác”.",
+      "host": "Địa chỉ nhìn từ server: 127.0.0.1 là chính server, hoặc một máy khác trong mạng của server."
+    },
+    "container": "Container",
+    "containerName": "Tên container",
+    "host": "Host",
+    "targetPort": "Cổng đích",
+    "localPort": "Cổng trên máy này",
+    "connectTo": "Ứng dụng trên máy này kết nối tới {{address}}.",
+    "clash": "Một port forward khác đang bật cũng dùng cổng {{port}}. Mỗi lúc chỉ một cái mở được.",
+    "hostInvalid": "Chỉ nhập tên máy hoặc địa chỉ IP, không kèm http:// hay cổng.",
+    "containerInvalid": "Tên container không hợp lệ."
   },
   "comingSoon": {
     "title": "Đang phát triển",

@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 
 use russh::client::{self, Handle};
 use russh::keys::{HashAlg, PublicKeyOrCertificate};
-use russh::{ChannelMsg, ChannelStream, Disconnect};
+use russh::{ChannelMsg, ChannelOpenFailure, ChannelStream, Disconnect};
 
-use crate::{HostKeyCheck, HostKeyInfo, SshConfig, SshError, auth};
+use crate::{HostKeyCheck, HostKeyInfo, SshConfig, SshError, Tunnel, auth};
 
 /// A bidirectional byte stream over one SSH channel (`AsyncRead + AsyncWrite`).
 pub type SshStream = ChannelStream<client::Msg>;
@@ -214,6 +214,30 @@ impl SshSession {
             .await
             .map_err(|e| SshError::Channel(format!("streamlocal {path}: {e}")))?;
         Ok(channel.into_stream())
+    }
+
+    /// Have the server connect to `host:port`, as it sees them, for a program
+    /// on this computer that connected from `from`.
+    pub async fn open_tunnel(
+        &self,
+        host: &str,
+        port: u16,
+        from: std::net::SocketAddr,
+    ) -> Result<Tunnel, SshError> {
+        let opened = self
+            .handle
+            .channel_open_direct_tcpip(host, port.into(), from.ip().to_string(), from.port().into())
+            .await;
+        let target = || format!("{host}:{port}");
+        match opened {
+            Ok(channel) => Ok(Tunnel { channel }),
+            Err(russh::Error::ChannelOpenFailure(why)) => Err(match why {
+                ChannelOpenFailure::AdministrativelyProhibited => SshError::ForwardDenied(target()),
+                ChannelOpenFailure::ConnectFailed => SshError::ForwardTarget(target()),
+                why => SshError::Channel(format!("{}: {why:?}", target())),
+            }),
+            Err(e) => Err(SshError::Channel(format!("{}: {e}", target()))),
+        }
     }
 
     /// Run a command and use its stdin/stdout as a byte stream
