@@ -12,7 +12,11 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue)](#license)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2012%2B%20%7C%20Windows%2010%2F11-4B5563)](#prerequisites)
 
-[Features](#features) · [Security](#security--privacy) · [Architecture](#architecture) · [Getting Started](#getting-started) · [Development](#development--testing) · [Roadmap](#roadmap) · [Contributing](#contributing)
+[Screenshots](#screenshots) · [Features](#features) · [Security](#security--privacy) · [Architecture](#architecture) · [Getting Started](#getting-started) · [Development](#development--testing) · [Roadmap](#roadmap) · [Contributing](#contributing)
+
+<br />
+
+<img src="docs/screenshots/overview.webp" alt="Server overview: containers, images, host CPU and RAM, Docker disk usage, Compose stacks and recent events" width="920" />
 
 </div>
 
@@ -28,6 +32,23 @@ Managing Docker hosts in production or homelabs usually forces a trade-off betwe
 - **No exposed Docker TCP socket** — All Engine API calls stay inside an encrypted SSH tunnel.
 - **Native speed & low footprint** — Built with **Rust + Tauri 2** on the backend and **React + TypeScript** on the frontend.
 - **Production-aware UX** — Fast keyboard navigation (`⌘K` / `Ctrl+K`), production-server safeguards, and built-in **English / Vietnamese** localization.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/containers.webp" alt="Container list grouped by Compose project" /><br /><strong>Containers</strong>, grouped by Compose project</td>
+    <td width="50%"><img src="docs/screenshots/container.webp" alt="Container page with streaming logs and live CPU, memory and network figures" /><br /><strong>Logs and live stats</strong> of a container</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/compose.webp" alt="Compose stack with its services and the compose file editor" /><br /><strong>Compose</strong>: edit files and run the stack</td>
+    <td width="50%"><img src="docs/screenshots/forwards.webp" alt="Port forwards to containers and server addresses" /><br /><strong>Port forwarding</strong> to containers and services</td>
+  </tr>
+</table>
+
+<sub>The desktop app on macOS, with its built-in sample data.</sub>
 
 ---
 
